@@ -1328,5 +1328,19 @@ body.draft-focus .main-view {
 .db-pick-opt:hover { border-color: #2ce6c2; background: #1f2a3c; }
 .db-pick-opt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Shared SVG role & item icon polish */
+.role-svg { display: inline-block; vertical-align: middle; flex: none; }
+.gold-ic { color: var(--gold); }
+.db-head-with-ic { display: inline-flex; align-items: center; gap: 6px; }
+.db-slot-role { display: grid; place-items: center; padding: 2px; }
+.db-pair-role { display: grid; place-items: center; padding: 2px; width: 16px; height: 16px; border-radius: 50%; }
+.db-threat-pill { display: inline-flex; align-items: center; gap: 5px; }
+.db-threat-champs { display: inline-flex; align-items: center; gap: 2px; }
+.db-pivot-row { display: flex; align-items: flex-start; gap: 8px; }
+.db-pivot-ics { display: flex; align-items: center; gap: 3px; flex: none; padding-top: 2px; }
+.db-pivot-ics img { border-radius: 5px; border: 1px solid #303e56; display: block; }
+.db-pivot-copy { flex: 1; min-width: 0; }
+
+
 
 

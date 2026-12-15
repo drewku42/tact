@@ -1,9 +1,9 @@
 // Tact — Single-Window 5v5 Draft Board & Matchup Matrix View
 // Shared by the live Tauri app (app.js) and draft-storybook.html for pixel-accurate visual testing.
+import { roleSvg, extractPivotIcons } from './icons.js';
 
 export const ROLES = ['top', 'jungle', 'mid', 'adc', 'support'];
 const ROLE_LABELS = { top: 'TOP', jungle: 'JGL', mid: 'MID', adc: 'ADC', support: 'SUP' };
-const ROLE_GLYPHS = { top: '◸', jungle: '❖', mid: '◈', adc: '⌖', support: '✚' };
 
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -166,8 +166,8 @@ function renderTeamStrip(slots, side, myRole, iconFn) {
         : `${ROLE_LABELS[s.role]}: Blind / unpicked (click to set)`;
       return `
         <button type="button" class="${cls}" data-slot-kind="${side}" data-slot-idx="${idx}" title="${esc(title)}">
-          ${s.champion ? champAvatar(iconFn, s.champion, 36) : `<span class="db-role-placeholder">${ROLE_GLYPHS[s.role] || '•'}</span>`}
-          <span class="db-slot-role">${ROLE_LABELS[s.role] || ''}</span>
+          ${s.champion ? champAvatar(iconFn, s.champion, 34) : `<span class="db-role-placeholder">${roleSvg(s.role, 16)}</span>`}
+          <span class="db-slot-role">${roleSvg(s.role, 10)}</span>
         </button>
       `;
     })
@@ -180,9 +180,9 @@ function renderMatrixPair(iconFn, activeChamp, targetChamp, role, side, blind) {
     <div class="db-pair ${side}">
       <div class="db-pair-me">${champAvatar(iconFn, activeChamp, 24, 'round')}</div>
       <div class="db-pair-target ${ringCls} ${blind ? 'is-blind' : ''}">
-        ${targetChamp ? champAvatar(iconFn, targetChamp, 34, 'round') : `<span class="db-blind-ic">${ROLE_GLYPHS[role] || '?'}</span>`}
+        ${targetChamp ? champAvatar(iconFn, targetChamp, 32, 'round') : `<span class="db-blind-ic">${roleSvg(role, 16)}</span>`}
         ${blind ? '<span class="db-blind-star" title="Blind pick — using role average">*</span>' : ''}
-        <span class="db-pair-role">${ROLE_LABELS[role] || ''}</span>
+        <span class="db-pair-role" title="${ROLE_LABELS[role] || ''}">${roleSvg(role, 10)}</span>
       </div>
     </div>
   `;
@@ -323,7 +323,7 @@ export function renderDraftBoard(container, {
               </div>
             </div>
             <div class="db-hero-tile tier-${laneTier}">
-              <div class="db-hero-top"><span>Laning Score</span><span class="db-hero-ic">${ROLE_GLYPHS[state.role] || '◈'}</span></div>
+              <div class="db-hero-top"><span>Laning Score</span><span class="db-hero-ic">${roleSvg(state.role, 12)}</span></div>
               <div class="db-hero-val">
                 <strong class="score-${laneTier}">${summary.laningScore != null ? summary.laningScore.toFixed(1) : '–'}</strong>
                 <span class="db-hero-sub">${state.enemyLaner ? `vs ${esc(state.enemyLaner)}` : 'Blind safe'}</span>
@@ -492,7 +492,7 @@ export function renderDraftBoard(container, {
         <aside class="db-col db-col-right">
           <div class="db-panel db-recs-panel">
             <div class="db-sec-head">
-              <h3>Your Top Picks · ${ROLE_LABELS[state.role] || 'ADC'}</h3>
+              <h3 class="db-head-with-ic">${roleSvg(state.role, 14, 'gold-ic')}<span>Your Top Picks · ${ROLE_LABELS[state.role] || 'ADC'}</span></h3>
               <span class="db-sec-sub">5-Factor Engine</span>
             </div>
             ${recs.length ? `<div class="db-rec-list">${recs.map((rec, i) => {
@@ -527,16 +527,29 @@ export function renderDraftBoard(container, {
             </div>
             ${threats.length ? `
               <div class="db-threat-row">
-                ${threats.map((t) => `<span class="db-threat-pill ${esc(t.severity)}" title="${esc((t.champions || []).join(', '))}">${esc(t.label)}</span>`).join('')}
+                ${threats.map((t) => `
+                  <span class="db-threat-pill ${esc(t.severity)}" title="${esc((t.champions || []).join(', '))}">
+                    <span>${esc(t.label)}</span>
+                    <span class="db-threat-champs">${(t.champions || []).slice(0, 3).map((c) => champAvatar(iconFn, c, 16, 'round')).join('')}</span>
+                  </span>
+                `).join('')}
               </div>
             ` : ''}
             ${(tp.warnings || []).map((w) => `<div class="db-pivot warn"><b>Comp Warning:</b> ${esc(w)}</div>`).join('')}
-            ${pivots.length ? pivots.slice(0, 3).map((p) => `
-              <div class="db-pivot ${esc(p.priority)}">
-                <div class="db-pivot-head"><b>${esc(p.category)}</b><span>${esc(p.item)}</span></div>
-                <div class="db-pivot-body">${esc(p.reason)}</div>
-              </div>
-            `).join('') : '<div class="db-empty-note">Add enemy champions to reveal anti-heal, armor pen, QSS/Cleanse, and MR build pivots.</div>'}
+            ${pivots.length ? pivots.slice(0, 3).map((p) => {
+              const pivotIcons = extractPivotIcons(p.item, iconFn, 26);
+              return `
+                <div class="db-pivot ${esc(p.priority)}">
+                  <div class="db-pivot-row">
+                    ${pivotIcons ? `<div class="db-pivot-ics">${pivotIcons}</div>` : ''}
+                    <div class="db-pivot-copy">
+                      <div class="db-pivot-head"><b>${esc(p.category)}</b><span>${esc(p.item)}</span></div>
+                      <div class="db-pivot-body">${esc(p.reason)}</div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('') : '<div class="db-empty-note">Add enemy champions to reveal anti-heal, armor pen, QSS/Cleanse, and MR build pivots.</div>'}
           </div>
         </aside>
       </div>

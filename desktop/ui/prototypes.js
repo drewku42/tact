@@ -1,3 +1,20 @@
+import { objSvg, extractPivotIcons } from './icons.js';
+
+const DD_VER = '15.23.1';
+const CHAMP_KEY_MAP = {
+  "Kai'Sa": 'Kaisa', "Cho'Gath": 'Chogath', "Kha'Zix": 'Khazix', "Miss Fortune": 'MissFortune',
+  "Lee Sin": 'LeeSin', "Dr. Mundo": 'DrMundo', "Jarvan IV": 'JarvanIV', "Master Yi": 'MasterYi',
+  "Tahm Kench": 'TahmKench', "Twisted Fate": 'TwistedFate', "Xin Zhao": 'XinZhao',
+  "Aurelion Sol": 'AurelionSol', "Bel'Veth": 'Belveth', "K'Sante": 'KSante', "Kog'Maw": 'KogMaw',
+  "Rek'Sai": 'RekSai', "Renata Glasc": 'Renata', "Vel'Koz": 'Velkoz', "Wukong": 'MonkeyKing',
+};
+
+function hudChampIcon(name, size = 16) {
+  if (!name) return '';
+  const key = CHAMP_KEY_MAP[name] || String(name).replace(/[^A-Za-z0-9]/g, '');
+  return `<img class="hud-ic champ" src="https://ddragon.leagueoflegends.com/cdn/${DD_VER}/img/champion/${key}.png" alt="${esc(name)}" width="${size}" height="${size}">`;
+}
+
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -8,26 +25,32 @@ export function shortFocusLabel(f) {
   const t = String(f.title || '').trim();
   const cur = Number.isInteger(f.current) ? f.current : Number(f.current).toFixed(1);
   const thr = Number.isInteger(f.threshold) ? f.threshold : Number(f.threshold).toFixed(1);
-  if (f.metric === 'control_wards') return `CW ${cur}/${thr}`;
+  if (f.metric === 'control_wards') return `${objSvg('ward', 11, 'hud-svg')} ${cur}/${thr}`;
   if (f.metric === 'early_deaths') return `Early ${cur}/${thr}`;
   if (f.metric === 'mid_deaths') return `Mid ${cur}/${thr}`;
   if (f.metric === 'deaths') return `Deaths ${cur}/${thr}`;
   if (f.metric === 'cs_per_min') return `CS/m ${cur}/${thr}`;
   if (f.metric === 'cs_at_10') return `CS@10 ${cur}/${thr}`;
   if (f.metric === 'gold_diff_15') return `GD ${signed(f.current)}`;
-  return `${t.slice(0, 14)} ${cur}/${thr}`;
+  return `${esc(t.slice(0, 14))} ${cur}/${thr}`;
 }
 
 function formatObjectives(obj) {
   if (!obj) return '';
   const parts = [];
-  if (obj.allyDragons || obj.enemyDragons) parts.push(`Drk ${obj.allyDragons}-${obj.enemyDragons}`);
-  if (obj.allyGrubs || obj.enemyGrubs) parts.push(`Grub ${obj.allyGrubs}-${obj.enemyGrubs}`);
-  if (obj.allyBarons || obj.enemyBarons) parts.push(`Bar ${obj.allyBarons}-${obj.enemyBarons}`);
+  if (obj.allyDragons || obj.enemyDragons) {
+    parts.push(`<span class="obj-atom">${objSvg('dragon', 11, 'hud-svg')} ${obj.allyDragons}-${obj.enemyDragons}</span>`);
+  }
+  if (obj.allyGrubs || obj.enemyGrubs) {
+    parts.push(`<span class="obj-atom">${objSvg('grub', 11, 'hud-svg')} ${obj.allyGrubs}-${obj.enemyGrubs}</span>`);
+  }
+  if (obj.allyBarons || obj.enemyBarons) {
+    parts.push(`<span class="obj-atom">${objSvg('baron', 11, 'hud-svg')} ${obj.allyBarons}-${obj.enemyBarons}</span>`);
+  }
   if (!parts.length) return '';
-  const soul = obj.soulStatus ? ` · ${obj.soulStatus}` : '';
+  const soul = obj.soulStatus ? ` · <b>${esc(obj.soulStatus)}</b>` : '';
   const cls = obj.soulStatus ? 'obj-pill soul' : 'obj-pill';
-  return `<span class="${cls}">${esc(parts.join(' · ') + soul)}</span>`;
+  return `<span class="${cls}">${parts.join(' · ')}${soul}</span>`;
 }
 
 /**
@@ -51,7 +74,9 @@ function buildAtoms(snap, { compactOpp = false } = {}) {
       const cls = diff > 0 ? 'ahead' : diff < 0 ? 'behind' : '';
       spikeHtml = `<span class="spike-tag ${cls}" title="Completed items vs lane opponent">${esc(snap.itemSpikeLabel)}</span>`;
     }
-    const opp = !compactOpp && snap.laneOpponent ? `<span class="sub">vs ${esc(snap.laneOpponent)}</span>` : '';
+    const opp = !compactOpp && snap.laneOpponent
+      ? `<span class="sub opp-chip" title="vs ${esc(snap.laneOpponent)}">${hudChampIcon(snap.laneOpponent, 16)}</span>`
+      : '';
     econ.push(`<div class="metric"><span class="k">Lane</span><span class="v ${laneCls}">${signed(snap.laneGoldDiff)}</span>${spikeHtml}${opp}</div>`);
   }
   if ((snap.enemies || []).length > 0 || snap.isMock) {
@@ -75,11 +100,11 @@ function buildAtoms(snap, { compactOpp = false } = {}) {
   if (focuses.length) {
     const chips = focuses
       .slice(0, 3)
-      .map((f) => `<span class="fchip ${f.passing ? 'pass' : 'miss'}" title="${esc(f.title)}">${f.passing ? '✓' : '•'} ${esc(shortFocusLabel(f))}</span>`)
+      .map((f) => `<span class="fchip ${f.passing ? 'pass' : 'miss'}" title="${esc(f.title)}">${f.passing ? '✓' : '•'} ${shortFocusLabel(f)}</span>`)
       .join('');
     combat.push(`<div class="focus-group">${chips}</div>`);
   } else if (!snap.tempo) {
-    combat.push(`<span class="cw-pill ${snap.hasControlWard ? 'ok' : 'miss'}">${snap.hasControlWard ? 'CW ✓' : 'No CW'}</span>`);
+    combat.push(`<span class="cw-pill ${snap.hasControlWard ? 'ok' : 'miss'}">${objSvg('ward', 11, 'hud-svg')} ${snap.hasControlWard ? '✓' : '0'}</span>`);
   }
 
   return { econ, combat };
@@ -89,9 +114,11 @@ function buildSubStrip(snap) {
   const subParts = [];
   if (snap.nextBuy) {
     const nb = snap.nextBuy;
+    const itemIcs = extractPivotIcons(nb.item, null, 18, DD_VER);
     subParts.push(`
       <div class="sub-item ${esc(nb.priority || 'medium')}">
         <span class="sub-tag">${esc(nb.tag || 'OPTION')}</span>
+        ${itemIcs ? `<span class="sub-ics">${itemIcs}</span>` : ''}
         <span class="sub-title">${esc(nb.item)}</span>
         ${nb.cost ? `<span class="sub-cost ${nb.canAfford ? 'ready' : ''}">${nb.cost}g${nb.canAfford ? ' · READY' : ''}</span>` : ''}
       </div>
