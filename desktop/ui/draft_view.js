@@ -63,8 +63,6 @@ export function applyLcuChampSelect(state, cs) {
   if (!cs?.active) return;
 
   state.role = cs.myRole || state.role || 'adc';
-  if (cs.myChampion) state.myChampion = cs.myChampion;
-  if (cs.enemyLaner) state.enemyLaner = cs.enemyLaner;
 
   const mapTeam = (arr) => {
     const byRole = new Map();
@@ -84,6 +82,12 @@ export function applyLcuChampSelect(state, cs) {
 
   state.allySlots = mapTeam(cs.myTeam);
   state.enemySlots = mapTeam(cs.theirTeam);
+
+  const mySlot = state.allySlots.find((s) => s.role === state.role);
+  const oppSlot = state.enemySlots.find((s) => s.role === state.role);
+  state.myChampion = cs.myChampion || mySlot?.champion || '';
+  state.enemyLaner = cs.enemyLaner || oppSlot?.champion || '';
+
   state.myBans = (cs.myTeamBans || []).slice(0, 5);
   state.enemyBans = (cs.theirTeamBans || []).slice(0, 5);
   if (!state.myBans.length && !state.enemyBans.length && Array.isArray(cs.bans)) {
@@ -193,10 +197,25 @@ function renderMatrixPair(iconFn, activeChamp, targetChamp, role, side, blind) {
   `;
 }
 
-function renderRuneRow(iconFn, runes) {
+const STAT_SHARD_META = {
+  5005: { short: 'AS', title: '+10% Attack Speed' },
+  5008: { short: 'AF', title: '+9 Adaptive Force' },
+  5007: { short: 'AH', title: '+8 Ability Haste' },
+  5010: { short: 'MS', title: '+2% Move Speed' },
+  5001: { short: 'HP+', title: '+10–180 Scaling Health' },
+  5011: { short: 'HP', title: '+65 Flat Health' },
+  5013: { short: 'TEN', title: '+15% Tenacity & Slow Resist' },
+};
+
+function renderRuneRow(iconFn, runes, adaptations = []) {
   if (!runes) return '';
   const primNames = [runes.keystone, ...(runes.primary || [])].filter(Boolean);
   const secNames = (runes.secondary || []).filter(Boolean);
+  const shardIds = Array.isArray(runes.statModIds) && runes.statModIds.length === 3
+    ? runes.statModIds
+    : [5005, 5008, 5001];
+  const shardAdapted = (adaptations || []).some((a) => /shard/i.test(a));
+
   const chip = (name, isKeystone = false) => {
     const ic = iconFn('rune', name, isKeystone ? 26 : 20);
     return ic
@@ -215,8 +234,75 @@ function renderRuneRow(iconFn, runes) {
           ${secNames.map((n) => chip(n, false)).join('')}
         </div>
       ` : ''}
+      <div class="db-rune-line db-shards-line">
+        <span class="db-tree-lbl">STAT</span>
+        ${shardIds.map((id, idx) => {
+          const meta = STAT_SHARD_META[id] || { short: String(id), title: `Stat Shard ${id}` };
+          const isAd = idx === 2 && shardAdapted;
+          return `<span class="db-shard-pill ${isAd ? 'adapted' : ''}" title="${esc(meta.title)}">${esc(meta.short)}</span>`;
+        }).join('')}
+      </div>
     </div>
   `;
+}
+
+const PIVOT_CANONICAL_ITEMS = [
+  ['mortal reminder', 'Mortal Reminder', '3033'],
+  ['lord dominik', "Lord Dominik's Regards", '3036'],
+  ['terminus', 'Terminus', '3302'],
+  ['blade of the ruined king', 'Blade of the Ruined King', '3153'],
+  ['mercurial scimitar', 'Mercurial Scimitar', '3139'],
+  ['quicksilver', 'Quicksilver Sash', '3140'],
+  ['maw of malmortius', 'Maw of Malmortius', '3156'],
+  ['guardian angel', 'Guardian Angel', '3026'],
+  ['zhonya', "Zhonya's Hourglass", '3157'],
+  ['bloodthirster', 'Bloodthirster', '3072'],
+  ["wit's end", "Wit's End", '3091'],
+  ['serylda', "Serylda's Grudge", '6694'],
+  ['black cleaver', 'Black Cleaver', '3071'],
+  ['liandry', "Liandry's Torment", '6653'],
+  ['void staff', 'Void Staff', '3135'],
+  ['morellonomicon', 'Morellonomicon', '3165'],
+  ['thornmail', 'Thornmail', '3075'],
+  ['chempunk', 'Chempunk Chainsword', '6609'],
+  ['banshee', "Banshee's Veil", '3102'],
+  ['kaenic', 'Kaenic Rookern', '2504'],
+  ['frozen heart', 'Frozen Heart', '3110'],
+  ['executioner', "Executioner's Calling", '3123'],
+];
+
+function buildFullSixItems(bootsItems, coreItems, pivots, iconFn) {
+  const slots = [];
+  const seen = new Set();
+  const pushItem = (name, kind, fallbackId = null) => {
+    const key = String(name || '').trim().toLowerCase();
+    if (!key || seen.has(key) || slots.length >= 6) return false;
+    seen.add(key);
+    let html = iconFn('item', name, 24);
+    if (!html && fallbackId) {
+      html = `<img class="ic item" src="https://ddragon.leagueoflegends.com/cdn/15.23.1/img/item/${fallbackId}.png" alt="${esc(name)}" width="24" height="24" loading="lazy">`;
+    }
+    slots.push({ name, kind, html: html || `<span class="db-rune-chip">${esc(name)}</span>` });
+    return true;
+  };
+
+  for (const it of coreItems || []) pushItem(it, 'core');
+  if (bootsItems?.[0]) pushItem(bootsItems[0], 'boots');
+  for (const p of pivots || []) {
+    const txt = String(p.item || '').toLowerCase();
+    for (const [kw, canonical, fid] of PIVOT_CANONICAL_ITEMS) {
+      // Never suggest Mortal Reminder icon in full build if pivot explicitly warns "do NOT upgrade to Mortal"
+      if (kw === 'mortal reminder' && txt.includes('do not upgrade')) continue;
+      // Skip intermediate 800g/1300g components if their finished upgrade is already in the build
+      if (kw === 'executioner' && (seen.has('mortal reminder') || seen.has('chempunk chainsword'))) continue;
+      if (kw === 'quicksilver' && seen.has('mercurial scimitar')) continue;
+      if (txt.includes(kw)) {
+        if (pushItem(canonical, 'pivot', fid)) break; // 1 canonical item per pivot card
+      }
+    }
+    if (slots.length >= 6) break;
+  }
+  return slots;
 }
 
 /**
@@ -253,18 +339,25 @@ export function renderDraftBoard(container, {
 
   const summary = analysis?.selectedSummary || {};
   const activeChamp = summary.champion || analysis?.activeChampion || state.myChampion || '';
+  const oppSlotChamp = enemySlots.find((s) => s.role === state.role)?.champion || '';
+  const resolvedEnemyLaner = state.enemyLaner || analysis?.enemyLaner || oppSlotChamp || '';
   const matrix = analysis?.matchupMatrix || [];
   const banRecs = analysis?.banRecommendations || { roleBans: [], overallBans: [] };
   const recs = analysis?.recommendations || [];
   const opgg = analysis?.opgg || null;
   const runes = opgg?.runes || null;
+  const runeAdaptations = analysis?.runeAdaptations || runes?.adaptations || [];
   const spells = opgg?.summonerSpells || null;
   const spellIds = opgg?.summonerSpellIds || null;
   const coreBuilds = opgg?.coreBuilds || [];
   const selectedBuild = coreBuilds[activeBuildIdx] || coreBuilds[0] || null;
   const coreItems = selectedBuild?.items || [];
+  const coreItemIds = selectedBuild?.itemIds || [];
+  const starterItems = opgg?.starter?.items || [];
+  const bootsItems = opgg?.boots?.items || [];
   const threats = analysis?.enemyThreats || [];
   const pivots = analysis?.situationalPivots || [];
+  const fullBuildSlots = buildFullSixItems(bootsItems, coreItems, pivots, iconFn);
   const tp = analysis?.teamProfile || {};
   const gp = analysis?.gamePlan || {};
 
@@ -291,6 +384,8 @@ export function renderDraftBoard(container, {
         `
       )
       .join('')}</div>`;
+
+  const canPushAny = Boolean(runes || spellIds || spells || coreItems.length);
 
   container.innerHTML = `
     <div class="db-shell">
@@ -324,7 +419,7 @@ export function renderDraftBoard(container, {
       ${error ? `<div class="db-alert error">${esc(error)}</div>` : ''}
 
       <div class="db-grid ${loading ? 'is-loading' : ''}">
-        <!-- COLUMN 1: Active Champion Summary + Build #1/#2 + 1-Click Import -->
+        <!-- COLUMN 1: Active Champion Summary + Build #1/#2 + 1-Click Push Build -->
         <aside class="db-col db-col-left">
           <div class="db-panel db-champ-head">
             ${champAvatar(iconFn, activeChamp, 38, 'round')}
@@ -333,7 +428,7 @@ export function renderDraftBoard(container, {
               <div class="db-champ-sub">
                 ${ROLE_LABELS[state.role] || 'ADC'}
                 ${!state.myChampion && activeChamp ? ' · <span class="db-tag-gold">Top Pick Preview</span>' : ''}
-                ${state.enemyLaner ? ` · vs <b>${esc(state.enemyLaner)}</b>` : ' · Blind'}
+                ${resolvedEnemyLaner ? ` · vs <b>${esc(resolvedEnemyLaner)}</b>` : ' · Blind'}
               </div>
             </div>
             <button type="button" class="db-mini-btn" data-slot-kind="ally" data-slot-idx="${ROLES.indexOf(state.role)}" title="Change your champion">Swap</button>
@@ -351,7 +446,7 @@ export function renderDraftBoard(container, {
               <div class="db-hero-top"><span>Laning Score</span><span class="db-hero-ic">${roleSvg(state.role, 12)}</span></div>
               <div class="db-hero-val">
                 <strong class="score-${laneTier}">${summary.laningScore != null ? summary.laningScore.toFixed(1) : '–'}</strong>
-                <span class="db-hero-sub">${state.enemyLaner ? `vs ${esc(state.enemyLaner)}` : 'Blind safe'}</span>
+                <span class="db-hero-sub">${resolvedEnemyLaner ? `vs ${esc(resolvedEnemyLaner)}` : 'Blind safe'}</span>
               </div>
             </div>
           </div>
@@ -411,28 +506,36 @@ export function renderDraftBoard(container, {
                   ` : ''}
                   <div class="db-build-card active">
                     <div class="db-build-strip">
-                      ${renderRuneRow(iconFn, runes)}
+                      ${renderRuneRow(iconFn, runes, runeAdaptations)}
                       <div class="db-spells-col">
                         ${(spells || []).slice(0, 2).map((sp) => iconFn('spell', sp, 22) || `<span class="db-rune-chip">${esc(sp)}</span>`).join('')}
                       </div>
                     </div>
-                    ${coreItems.length ? `
-                      <div class="db-items-row">
-                        <span class="db-items-lbl">Core</span>
-                        ${coreItems.map((it) => iconFn('item', it, 24) || `<span class="db-rune-chip">${esc(it)}</span>`).join('<span class="db-arr">›</span>')}
+                    ${fullBuildSlots.length ? `
+                      <div class="db-items-row db-items-full">
+                        <span class="db-items-lbl">Build</span>
+                        <div class="db-build-slots">
+                          ${fullBuildSlots.map((slot) => `
+                            <span class="db-item-slot ${slot.kind}" title="${esc(slot.name)} (${slot.kind === 'pivot' ? 'Comp pivot' : slot.kind === 'boots' ? 'Boots' : 'Core'})">${slot.html}</span>
+                          `).join('')}
+                        </div>
                       </div>
                     ` : ''}
                     ${opgg.skillOrder ? `<div class="db-skill-row"><span>Skill order</span><code>${esc(opgg.skillOrder.slice(0, 15))}</code></div>` : ''}
-                    ${((analysis?.runeAdaptations || runes?.adaptations || []).length) ? `
-                      <div class="db-rune-adapt" title="Auto-adapted for enemy team composition (included in 1-click Runes import)">
-                        <span>✦ Adapted:</span> ${esc((analysis?.runeAdaptations || runes?.adaptations || []).join(' · '))}
+                    ${runeAdaptations.length ? `
+                      <div class="db-rune-adapt" title="Auto-adapted for enemy team composition (included in 1-click Push Build)">
+                        <span>✦ Adapted:</span> ${esc(runeAdaptations.join(' · '))}
                       </div>
                     ` : ''}
                   </div>
-                  <div class="db-import-actions triple">
-                    <button type="button" id="db-import-runes" class="db-btn-primary" ${runes ? '' : 'disabled'}>Runes</button>
+                  <button type="button" id="db-push-all" class="db-push-all-btn" ${canPushAny ? '' : 'disabled'} title="1-click push Runes, Summoner Spells, and Full Shop Item Set into League Client">
+                    <span>⚡ Push Build</span>
+                    <small>Runes · Spells (${esc(flashKey)}) · Shop</small>
+                  </button>
+                  <div class="db-import-actions triple compact">
+                    <button type="button" id="db-import-runes" class="db-btn-secondary" ${runes ? '' : 'disabled'}>Runes</button>
                     <button type="button" id="db-import-spells" class="db-btn-secondary" ${(spellIds || spells) ? '' : 'disabled'}>Spells (${esc(flashKey)})</button>
-                    <button type="button" id="db-import-shop" class="db-btn-secondary" ${coreItems.length ? '' : 'disabled'} title="Write this build + situational pivots into League's in-game Shop">Shop Set</button>
+                    <button type="button" id="db-import-shop" class="db-btn-secondary" ${coreItems.length ? '' : 'disabled'} title="Write Starter, Boots, Core, and Situational Pivots into League's in-game Shop">Shop Set</button>
                   </div>
                   <div id="db-import-status" class="db-import-status"></div>
                 ` : `<div class="db-empty-note">${loading ? 'Loading OP.GG runes &amp; core build…' : 'Click any portrait slot above (or pick a recommendation) to load OP.GG runes, items, and 1-click League import.'}</div>`}
@@ -521,7 +624,7 @@ export function renderDraftBoard(container, {
           <div class="db-panel db-plan-panel">
             <div class="db-sec-head">
               <h3>Pre-Game Matchup Plan</h3>
-              <span class="db-sec-sub">${activeChamp ? `${esc(activeChamp)}${state.enemyLaner ? ` vs ${esc(state.enemyLaner)}` : ''}` : 'Deterministic Brief'}</span>
+              <span class="db-sec-sub">${activeChamp ? `${esc(activeChamp)}${resolvedEnemyLaner ? ` vs ${esc(resolvedEnemyLaner)}` : ''}` : 'Deterministic Brief'}</span>
             </div>
             <div class="db-plan-grid">
               <div class="db-plan-card">
@@ -579,7 +682,7 @@ export function renderDraftBoard(container, {
           <div class="db-panel db-pivots-panel">
             <div class="db-sec-head">
               <h3>Comp Threats &amp; Build Pivots</h3>
-              <span class="db-sec-sub">${tp.ad ?? 0} AD · ${tp.ap ?? 0} AP · ${tp.tanks ?? 0} Tank</span>
+              <span class="db-sec-sub">${tp.ad ?? 0} AD · ${tp.ap ?? 0} AP${tp.hybrid ? ` · ${tp.hybrid} Hybrid` : ''} · ${tp.tanks ?? 0} Tank</span>
             </div>
             ${threats.length ? `
               <div class="db-threat-row">
@@ -659,17 +762,23 @@ export function renderDraftBoard(container, {
     btn.onclick = () => callbacks.onPickRecommendation?.(btn.dataset.pickChamp);
   });
 
+  const buildPayload = {
+    champion: activeChamp,
+    runes,
+    spellIds,
+    spells,
+    starterItems,
+    bootsItems,
+    coreItems,
+    coreItemIds,
+    situationalItems: pivots.map((p) => p.item),
+    buildLabel: activeBuildIdx === 0 ? 'Core #1' : 'Alt #2',
+  };
+
+  bindClick('db-push-all', () => callbacks.onPushFullBuild?.(buildPayload, container.querySelector('#db-import-status')));
   bindClick('db-import-runes', () => callbacks.onImportRunes?.(activeChamp, runes, container.querySelector('#db-import-status')));
   bindClick('db-import-spells', () => callbacks.onImportSpells?.(spellIds, spells, container.querySelector('#db-import-status')));
-  bindClick('db-import-shop', () =>
-    callbacks.onImportItemSet?.(
-      activeChamp,
-      coreItems,
-      pivots.map((p) => p.item),
-      activeBuildIdx === 0 ? 'Core #1' : 'Alt #2',
-      container.querySelector('#db-import-status')
-    )
-  );
+  bindClick('db-import-shop', () => callbacks.onImportItemSet?.(buildPayload, container.querySelector('#db-import-status')));
 
   // Inline champion slot picker popover
   const picker = container.querySelector('#db-picker');

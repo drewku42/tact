@@ -52,15 +52,16 @@ pub fn traits_of(name: &str) -> ChampTraits {
     let in_list = |arr: &[&str]| arr.iter().any(|&x| x == n);
 
     let ap = in_list(&[
-        "ahri", "akali", "amumu", "anivia", "annie", "aurelionsol", "aurora", "azir", "bard",
-        "brand", "cassiopeia", "chogath", "diana", "ekko", "elise", "evelynn", "fiddlesticks",
-        "fizz", "galio", "gragas", "gwen", "heimerdinger", "hwei", "ivern", "janna", "karma",
-        "karthus", "kassadin", "katarina", "kayle", "kennen", "leblanc", "lillia", "lissandra",
-        "lulu", "lux", "malphite", "malzahar", "maokai", "mel", "milio", "mordekaiser", "morgana",
-        "nami", "neeko", "nidalee", "nunuwillump", "nunu", "orianna", "renataglasc", "rumble",
-        "ryze", "seraphine", "singed", "sona", "soraka", "swain", "sylas", "syndra", "taliyah",
-        "teemo", "twistedfate", "veigar", "velkoz", "vex", "viktor", "vladimir", "xerath", "yuumi",
-        "zac", "ziggs", "zilean", "zoe", "zyra",
+        "ahri", "akali", "alistar", "amumu", "anivia", "annie", "aurelionsol", "aurora", "azir",
+        "bard", "brand", "braum", "cassiopeia", "chogath", "diana", "ekko", "elise", "evelynn",
+        "fiddlesticks", "fizz", "galio", "gragas", "gwen", "heimerdinger", "hwei", "ivern",
+        "janna", "karma", "karthus", "kassadin", "katarina", "kayle", "kennen", "leblanc", "leona",
+        "lillia", "lissandra", "lulu", "lux", "malphite", "malzahar", "maokai", "mel", "milio",
+        "mordekaiser", "morgana", "nami", "nautilus", "neeko", "nidalee", "nunuwillump", "nunu",
+        "orianna", "rell", "renataglasc", "rumble", "ryze", "seraphine", "singed", "sona",
+        "soraka", "swain", "sylas", "syndra", "tahmkench", "taliyah", "taric", "teemo", "thresh",
+        "twistedfate", "veigar", "velkoz", "vex", "viktor", "vladimir", "xerath", "yuumi", "zac",
+        "ziggs", "zilean", "zoe", "zyra",
     ]);
     let hybrid = in_list(&[
         "corki", "ezreal", "jax", "kaisa", "kogmaw", "shaco", "shyvana", "smolder", "twitch",
@@ -77,7 +78,7 @@ pub fn traits_of(name: &str) -> ChampTraits {
     let healing = in_list(&[
         "aatrox", "briar", "darius", "drmundo", "fiora", "illaoi", "irelia", "kayn", "maokai",
         "milio", "nami", "nilah", "olaf", "samira", "senna", "seraphine", "sona", "soraka",
-        "swain", "sylas", "vladimir", "volibear", "warwick", "yuumi", "zac",
+        "swain", "sylas", "trundle", "vladimir", "volibear", "warwick", "yuumi", "zac",
     ]);
     let shielding = in_list(&[
         "ambessa", "ivern", "janna", "karma", "leesin", "lulu", "lux", "milio", "mordekaiser",
@@ -111,7 +112,7 @@ pub fn traits_of(name: &str) -> ChampTraits {
     let early_bully = in_list(&[
         "caitlyn", "darius", "draven", "elise", "kalista", "leblanc", "leesin", "lucian",
         "missfortune", "olaf", "pantheon", "pyke", "renekton", "rumble", "samira", "tristana",
-        "varus", "xinzhao",
+        "trundle", "varus", "xinzhao",
     ]);
     let blind_safe = in_list(&[
         "ahri", "ashe", "caitlyn", "corki", "ezreal", "gragas", "jhin", "jinx", "kaisa",
@@ -191,10 +192,10 @@ pub fn fits_role(name: &str, role: &str) -> bool {
         "jungle" => in_list(&[
             "amumu", "belveth", "briar", "diana", "ekko", "elise", "evelynn", "fiddlesticks",
             "gragas", "graves", "hecarim", "ivern", "jarvaniv", "jax", "karthus", "kayn",
-            "khazix", "kindred", "leesin", "lillia", "maokai", "masteryi", "nidalee", "nocturne",
-            "nunuwillump", "nunu", "pantheon", "poppy", "rammus", "reksai", "rengar", "sejuani",
-            "shaco", "shyvana", "skarner", "taliyah", "udyr", "vi", "viego", "volibear",
-            "warwick", "wukong", "xinzhao", "zac", "zed", "zyra",
+            "khazix", "kindred", "leesin", "lillia", "maokai", "masteryi", "naafiri", "nidalee",
+            "nocturne", "nunuwillump", "nunu", "pantheon", "poppy", "rammus", "reksai", "rengar",
+            "sejuani", "shaco", "shyvana", "skarner", "taliyah", "trundle", "udyr", "vi", "viego",
+            "volibear", "warwick", "wukong", "xinzhao", "zac", "zed", "zyra",
         ]),
         "mid" => in_list(&[
             "ahri", "akali", "akshan", "anivia", "annie", "aurelionsol", "aurora", "azir",
@@ -214,6 +215,152 @@ pub fn fits_role(name: &str, role: &str) -> bool {
         ]),
         _ => true,
     }
+}
+
+/// Weighted role affinity for champion-to-role inference when LCU hides `assignedPosition`
+/// (which Riot ALWAYS hides for the enemy team in Ranked Champ Select).
+/// Returns +14 for primary meta role, +7 for secondary role (`fits_role`), 0 otherwise.
+pub fn role_affinity(name: &str, role: &str) -> i32 {
+    let n = norm_champ(name);
+    if n.is_empty() {
+        return 0;
+    }
+    let primary_match = match role {
+        "adc" => matches!(
+            n.as_str(),
+            "aphelios" | "ashe" | "caitlyn" | "corki" | "draven" | "ezreal" | "jhin" | "jinx"
+                | "kaisa" | "kalista" | "kogmaw" | "lucian" | "missfortune" | "nilah" | "samira"
+                | "sivir" | "smolder" | "tristana" | "twitch" | "varus" | "xayah" | "yunara"
+                | "zeri"
+        ),
+        "support" => matches!(
+            n.as_str(),
+            "alistar" | "bard" | "blitzcrank" | "braum" | "janna" | "karma" | "leona" | "lulu"
+                | "milio" | "morgana" | "nami" | "nautilus" | "pyke" | "rakan" | "rell"
+                | "renataglasc" | "senna" | "seraphine" | "sona" | "soraka" | "tahmkench"
+                | "taric" | "thresh" | "yuumi" | "zilean" | "zyra"
+        ),
+        "jungle" => matches!(
+            n.as_str(),
+            "amumu" | "belveth" | "briar" | "diana" | "ekko" | "elise" | "evelynn"
+                | "fiddlesticks" | "graves" | "hecarim" | "ivern" | "jarvaniv" | "karthus"
+                | "kayn" | "khazix" | "kindred" | "leesin" | "lillia" | "masteryi" | "nidalee"
+                | "nocturne" | "nunu" | "nunuwillump" | "rammus" | "reksai" | "rengar"
+                | "sejuani" | "shaco" | "shyvana" | "skarner" | "udyr" | "vi" | "viego"
+                | "warwick" | "wukong" | "xinzhao" | "zac"
+        ),
+        "mid" => matches!(
+            n.as_str(),
+            "ahri" | "akali" | "akshan" | "anivia" | "annie" | "aurelionsol" | "aurora" | "azir"
+                | "cassiopeia" | "fizz" | "galio" | "hwei" | "kassadin" | "katarina" | "leblanc"
+                | "lissandra" | "lux" | "malzahar" | "mel" | "naafiri" | "neeko" | "orianna"
+                | "qiyana" | "ryze" | "sylas" | "syndra" | "taliyah" | "talon" | "twistedfate"
+                | "veigar" | "velkoz" | "vex" | "viktor" | "vladimir" | "xerath" | "yasuo"
+                | "yone" | "zed" | "ziggs" | "zoe"
+        ),
+        "top" => matches!(
+            n.as_str(),
+            "aatrox" | "ambessa" | "camille" | "chogath" | "darius" | "drmundo" | "fiora"
+                | "gangplank" | "garen" | "gnar" | "gragas" | "gwen" | "heimerdinger" | "illaoi"
+                | "irelia" | "jax" | "jayce" | "kayle" | "kennen" | "kled" | "ksante"
+                | "malphite" | "mordekaiser" | "nasus" | "olaf" | "ornn" | "pantheon" | "poppy"
+                | "quinn" | "renekton" | "riven" | "rumble" | "sett" | "shen" | "singed" | "sion"
+                | "teemo" | "trundle" | "tryndamere" | "urgot" | "volibear" | "yorick"
+        ),
+        _ => false,
+    };
+    if primary_match {
+        14
+    } else if fits_role(name, role) {
+        7
+    } else {
+        0
+    }
+}
+
+/// Solves the optimal 1-to-1 role assignment across up to 5 team slots via exact 5! permutation
+/// matching (120 states). Honors explicit LCU `assignedPosition`, locks Smite (`11`) to `jungle`,
+/// and otherwise maximizes champion role affinity.
+pub fn infer_team_roles(entries: &[(Option<&str>, &str, i64, i64)]) -> Vec<String> {
+    const ROLES: [&str; 5] = ["top", "jungle", "mid", "adc", "support"];
+    let n = entries.len().min(5);
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let score_cell = |idx: usize, role: &str| -> i32 {
+        let (champ, explicit_role, s1, s2) = entries[idx];
+        let mut s = 0i32;
+        if !explicit_role.is_empty() && ROLES.contains(&explicit_role) {
+            if explicit_role == role {
+                s += 1000;
+            } else {
+                s -= 1000;
+            }
+        }
+        // Smite (spell ID 11) is a hard signal for Jungle.
+        if s1 == 11 || s2 == 11 {
+            if role == "jungle" {
+                s += 500;
+            } else {
+                s -= 500;
+            }
+        }
+        if let Some(ch) = champ.map(str::trim).filter(|c| !c.is_empty()) {
+            s += role_affinity(ch, role);
+        }
+        // Tiny tie-breaker preserving original order when slots are blind/unpicked
+        let role_pos = ROLES.iter().position(|&r| r == role).unwrap_or(0);
+        if role_pos == idx {
+            s += 1;
+        }
+        s
+    };
+
+    // Exact backtracking over permutations of the 5 standard roles for `n` entries.
+    let mut best_score = i32::MIN;
+    let mut best_perm: Vec<usize> = (0..n).collect();
+    let mut cur_perm: Vec<usize> = Vec::with_capacity(n);
+    let mut used = [false; 5];
+
+    fn dfs(
+        idx: usize,
+        n: usize,
+        cur_score: i32,
+        used: &mut [bool; 5],
+        cur_perm: &mut Vec<usize>,
+        best_score: &mut i32,
+        best_perm: &mut Vec<usize>,
+        score_fn: &dyn Fn(usize, &str) -> i32,
+    ) {
+        if idx == n {
+            if cur_score > *best_score {
+                *best_score = cur_score;
+                *best_perm = cur_perm.clone();
+            }
+            return;
+        }
+        for r_idx in 0..5 {
+            if used[r_idx] {
+                continue;
+            }
+            used[r_idx] = true;
+            cur_perm.push(r_idx);
+            let delta = score_fn(idx, ROLES[r_idx]);
+            dfs(idx + 1, n, cur_score + delta, used, cur_perm, best_score, best_perm, score_fn);
+            cur_perm.pop();
+            used[r_idx] = false;
+        }
+    }
+
+    dfs(0, n, 0, &mut used, &mut cur_perm, &mut best_score, &mut best_perm, &score_cell);
+
+    let mut out: Vec<String> = best_perm.into_iter().map(|r_idx| ROLES[r_idx].to_string()).collect();
+    // If more than 5 entries were ever passed, preserve fallback order for extras
+    for i in n..entries.len() {
+        out.push(ROLES[i % 5].to_string());
+    }
+    out
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -324,6 +471,7 @@ pub fn analyze_draft(
     // 1. Analyze ally damage profile (excluding my_champ slot for clean damage-ratio checks)
     let mut ally_ad = 0usize;
     let mut ally_ap = 0usize;
+    let mut ally_hybrid = 0usize;
     let mut ally_tanks = 0usize;
     let mut ally_cc = 0usize;
     let mut ally_has_enchanter = false;
@@ -347,10 +495,7 @@ pub fn analyze_draft(
         match t.dmg {
             DamageType::Ad => ally_ad += 1,
             DamageType::Ap => ally_ap += 1,
-            DamageType::Hybrid => {
-                ally_ad += 1;
-                ally_ap += 1;
-            }
+            DamageType::Hybrid => ally_hybrid += 1,
         }
         if t.tank {
             ally_tanks += 1;
@@ -431,7 +576,7 @@ pub fn analyze_draft(
             "champions": healers,
         }));
     }
-    let heavy_armor_threat = tanks.len() >= 2 || (tanks.len() == 1 && ally_ad >= 3);
+    let heavy_armor_threat = tanks.len() >= 2 || (tanks.len() == 1 && (ally_ad + ally_hybrid) >= 3);
     if heavy_armor_threat {
         threats.push(json!({
             "kind": "tanks",
@@ -481,7 +626,7 @@ pub fn analyze_draft(
         }));
     }
 
-    // 3. Archetype-aware situational item pivots (with Last Whisper exclusivity fixed!)
+    // 3. Archetype-aware situational item pivots (with Last Whisper / Terminus exclusivity fixed!)
     let mut pivots = Vec::new();
     let is_adc = role == "adc";
     let my_traits = my_champ.map(traits_of);
@@ -514,12 +659,36 @@ pub fn analyze_draft(
                 tanks.join(", ")
             ),
         }));
+    } else if need_heal_cut && need_armor_pen && my_arch == BuildArchetype::OnHitAdc {
+        // Terminus and Mortal Reminder share the % Armor Pen unique passive and CANNOT both be bought!
+        pivots.push(json!({
+            "priority": "high",
+            "category": "Anti-Tank (On-Hit Pen)",
+            "item": "Terminus (3rd item) + Blade of the Ruined King",
+            "when": "3rd item spike — dual pen shreds armor & MR without sacrificing on-hit DPS",
+            "reason": format!("{} will stack armor early — build Terminus instead of Last Whisper items.", tanks.join(", ")),
+        }));
+        pivots.push(json!({
+            "priority": if healers.len() >= 2 { "high" } else { "medium" },
+            "category": "Anti-Heal (No Mortal Conflict)",
+            "item": if my_dmg == DamageType::Hybrid {
+                "Executioner's Calling (800g) or Oblivion Orb — do NOT upgrade to Mortal"
+            } else {
+                "Executioner's Calling (800g) — sit on component (do NOT upgrade to Mortal)"
+            },
+            "when": "Sit on 800g component if needed; never finish Mortal Reminder alongside Terminus",
+            "reason": format!(
+                "Mortal Reminder conflicts with Terminus (% Armor Pen passive) — sit on 800g anti-heal vs {} or let AP/support apply Grievous Wounds.",
+                healers.join(", ")
+            ),
+        }));
     } else {
         if need_heal_cut {
             let item = match my_arch {
                 BuildArchetype::ApCarry | BuildArchetype::Enchanter => "Oblivion Orb (800g) → Morellonomicon",
                 BuildArchetype::Tank => "Bramble Vest (800g) → Thornmail",
                 BuildArchetype::AdBruiser => "Executioner's Calling (800g) → Chempunk Chainsword",
+                BuildArchetype::OnHitAdc => "Executioner's Calling (800g) — sit on component if building Terminus",
                 _ => "Executioner's Calling (800g) → Mortal Reminder",
             };
             pivots.push(json!({
@@ -928,15 +1097,15 @@ pub fn analyze_draft(
 
     let comp_warnings: Vec<String> = {
         let mut w = Vec::new();
-        if ally_ad >= 4 && ally_ap == 0 {
+        if ally_ad >= 4 && ally_ap == 0 && ally_hybrid == 0 {
             w.push("Full AD team comp — enemy frontline will stack armor early.".to_string());
-        } else if ally_ap >= 4 && ally_ad == 0 {
+        } else if ally_ap >= 4 && ally_ad == 0 && ally_hybrid == 0 {
             w.push("Full AP team comp — enemy team gets huge value from Magic Resist.".to_string());
         }
         if ally_tanks == 0 && input.allies.len() >= 4 {
             w.push("Low frontline — play front-to-back around vision rather than blind engages.".to_string());
         }
-        if ally_cc <= 1 && input.allies.len() >= 4 {
+        if input.allies.len() >= 4 && (ally_cc == 0 || (ally_cc == 1 && !ally_has_engage)) {
             w.push("Low hard CC — play around objective setups rather than chasing picks.".to_string());
         }
         w
@@ -958,67 +1127,85 @@ pub fn analyze_draft(
 
     let normalize_slots = |provided: &[DraftSlot], fallback_list: &[String], anchor_champ: Option<&str>| -> Vec<(String, Option<String>, bool)> {
         if !provided.is_empty() {
+            let needs_infer = provided
+                .iter()
+                .any(|s| !standard_roles.contains(&s.role.trim().to_lowercase().as_str()));
+            if needs_infer {
+                let entries: Vec<(Option<&str>, String, bool)> = provided
+                    .iter()
+                    .take(5)
+                    .map(|s| {
+                        (
+                            s.champion.as_deref().map(str::trim).filter(|x| !x.is_empty()),
+                            s.role.trim().to_lowercase(),
+                            s.locked,
+                        )
+                    })
+                    .collect();
+                let infer_input: Vec<(Option<&str>, &str, i64, i64)> = entries
+                    .iter()
+                    .map(|(ch, r, _)| (*ch, r.as_str(), 0, 0))
+                    .collect();
+                let inferred = infer_team_roles(&infer_input);
+                let mut by_role: HashMap<String, (Option<String>, bool)> = HashMap::new();
+                for ((ch, _, locked), inf_role) in entries.into_iter().zip(inferred.into_iter()) {
+                    by_role.insert(inf_role, (ch.map(String::from), locked));
+                }
+                return standard_roles
+                    .iter()
+                    .map(|&r| {
+                        let (ch, locked) = by_role.remove(r).unwrap_or((None, false));
+                        (r.to_string(), ch, locked)
+                    })
+                    .collect();
+            }
+
             let mut by_role: HashMap<String, (Option<String>, bool)> = HashMap::new();
-            let mut unassigned: Vec<(Option<String>, bool)> = Vec::new();
             for s in provided {
                 let r = s.role.trim().to_lowercase();
                 let ch = s.champion.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(String::from);
                 if standard_roles.contains(&r.as_str()) {
                     by_role.insert(r, (ch, s.locked));
-                } else if ch.is_some() {
-                    unassigned.push((ch, s.locked));
                 }
             }
-            let mut out = Vec::with_capacity(5);
-            for &r in &standard_roles {
-                if let Some((ch, locked)) = by_role.remove(r) {
-                    out.push((r.to_string(), ch, locked));
-                } else if let Some((ch, locked)) = unassigned.pop() {
-                    out.push((r.to_string(), ch, locked));
-                } else {
-                    out.push((r.to_string(), None, false));
-                }
-            }
-            return out;
+            return standard_roles
+                .iter()
+                .map(|&r| {
+                    let (ch, locked) = by_role.remove(r).unwrap_or((None, false));
+                    (r.to_string(), ch, locked)
+                })
+                .collect();
         }
 
-        // Fallback: place anchor_champ in `role`, then fit remaining names into matching roles
-        let mut assigned: HashMap<&str, Option<String>> = standard_roles.iter().map(|&r| (r, None)).collect();
-        let mut used: HashSet<String> = HashSet::new();
+        // Fallback: use exact role-affinity solver with anchor_champ pinned to `role`
+        let mut names: Vec<(String, String)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         if let Some(ac) = anchor_champ {
-            if let Some(slot) = assigned.get_mut(role.as_str()) {
-                *slot = Some(ac.to_string());
-                used.insert(norm_champ(ac));
+            let trimmed = ac.trim();
+            if !trimmed.is_empty() && seen.insert(norm_champ(trimmed)) {
+                names.push((trimmed.to_string(), role.clone()));
             }
         }
-        let mut leftover: Vec<String> = Vec::new();
         for name in fallback_list {
             let trimmed = name.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let nk = norm_champ(trimmed);
-            if !used.insert(nk) {
-                continue;
-            }
-            if let Some(&fit_r) = standard_roles
-                .iter()
-                .find(|&&r| assigned[r].is_none() && fits_role(trimmed, r))
-            {
-                assigned.insert(fit_r, Some(trimmed.to_string()));
-            } else {
-                leftover.push(trimmed.to_string());
+            if !trimmed.is_empty() && seen.insert(norm_champ(trimmed)) {
+                names.push((trimmed.to_string(), String::new()));
             }
         }
-        for name in leftover {
-            if let Some(&empty_r) = standard_roles.iter().find(|&&r| assigned[r].is_none()) {
-                assigned.insert(empty_r, Some(name));
-            }
+        let infer_input: Vec<(Option<&str>, &str, i64, i64)> = names
+            .iter()
+            .take(5)
+            .map(|(ch, r)| (Some(ch.as_str()), r.as_str(), 0, 0))
+            .collect();
+        let inferred = infer_team_roles(&infer_input);
+        let mut by_role: HashMap<String, String> = HashMap::new();
+        for ((ch, _), inf_r) in names.into_iter().take(5).zip(inferred.into_iter()) {
+            by_role.insert(inf_r, ch);
         }
         standard_roles
             .iter()
             .map(|&r| {
-                let ch = assigned.remove(r).flatten();
+                let ch = by_role.remove(r);
                 let locked = ch.is_some();
                 (r.to_string(), ch, locked)
             })
@@ -1269,8 +1456,9 @@ pub fn analyze_draft(
         None
     };
     let active_mast = mastery_map.get(&active_norm).copied();
-    let total_dmg_slots = (ally_ad + ally_ap).max(1) as f64;
-    let ad_ratio_pct = round_dec(100.0 * ally_ad as f64 / total_dmg_slots, 1);
+    let ad_weight = ally_ad as f64 + 0.5 * ally_hybrid as f64;
+    let total_dmg_slots = (ally_ad + ally_ap + ally_hybrid).max(1) as f64;
+    let ad_ratio_pct = round_dec(100.0 * ad_weight / total_dmg_slots, 1);
 
     let ally_early_cnt = ally_lineup
         .iter()
@@ -1364,6 +1552,7 @@ pub fn analyze_draft(
         "teamProfile": {
             "ad": ally_ad,
             "ap": ally_ap,
+            "hybrid": ally_hybrid,
             "tanks": ally_tanks,
             "hardCc": ally_cc,
             "adRatioPct": ad_ratio_pct,
@@ -1657,5 +1846,83 @@ mod tests {
         assert_eq!(opgg_squishy["runes"]["primary"][2], "Coup de Grace");
         assert_eq!(opgg_squishy["runes"]["primaryIds"][3], 8014);
         assert_eq!(opgg_squishy["runes"]["statModIds"][2], 5011);
+    }
+
+    #[test]
+    fn infers_enemy_roles_for_exact_live_champ_select_comp() {
+        // Exact scrambled enemy pick order from live Ranked Champ Select where LCU hides enemy assignedPosition:
+        let scrambled = [
+            (Some("Miss Fortune"), "", 0, 0),
+            (Some("Syndra"), "", 0, 0),
+            (Some("Kayn"), "", 0, 0),
+            (Some("Trundle"), "", 0, 0),
+            (Some("Tahm Kench"), "", 0, 0),
+        ];
+        let roles = infer_team_roles(&scrambled);
+        assert_eq!(roles, vec!["adc", "mid", "jungle", "top", "support"]);
+
+        // Smite (spell ID 11) must hard-lock Jungle even for flex champs
+        let with_smite = [
+            (Some("Gangplank"), "", 4, 12),
+            (Some("Ekko"), "", 4, 11),
+            (Some("Naafiri"), "", 4, 14),
+            (Some("Kai'Sa"), "", 4, 21),
+            (Some("Leona"), "", 4, 14),
+        ];
+        assert_eq!(
+            infer_team_roles(&with_smite),
+            vec!["top", "jungle", "mid", "adc", "support"]
+        );
+    }
+
+    #[test]
+    fn on_hit_adc_avoids_mortal_reminder_plus_terminus_conflict_and_leona_is_not_low_cc() {
+        let input = DraftInput {
+            my_role: "adc".into(),
+            my_champion: Some("Kai'Sa".into()),
+            enemy_laner: Some("Miss Fortune".into()),
+            allies: vec![
+                "Gangplank".into(),
+                "Ekko".into(),
+                "Naafiri".into(),
+                "Kai'Sa".into(),
+                "Leona".into(),
+            ],
+            enemies: vec![
+                "Trundle".into(),
+                "Kayn".into(),
+                "Syndra".into(),
+                "Miss Fortune".into(),
+                "Tahm Kench".into(),
+            ],
+            bans: vec![],
+            ally_slots: vec![],
+            enemy_slots: vec![],
+            style: Some("balanced".into()),
+        };
+        let res = analyze_draft(&input, &[], &[], None, &HashMap::new(), &[]);
+        // Damage profile counts must sum to 5 (2 AD + 2 AP + 1 Hybrid = 5, 1 Tank)
+        assert_eq!(res["teamProfile"]["ad"], 2);
+        assert_eq!(res["teamProfile"]["ap"], 2);
+        assert_eq!(res["teamProfile"]["hybrid"], 1);
+        assert_eq!(res["teamProfile"]["tanks"], 1);
+
+        // Leona engage support should NEVER trigger "Low hard CC"
+        let warnings = res["teamProfile"]["warnings"].as_array().unwrap();
+        assert!(warnings.iter().all(|w| !w.as_str().unwrap_or("").contains("Low hard CC")));
+
+        // On-Hit Kai'Sa should NOT be told to finish Mortal Reminder alongside Terminus
+        let pivots = res["situationalPivots"].as_array().unwrap();
+        let items: Vec<&str> = pivots.iter().filter_map(|p| p["item"].as_str()).collect();
+        assert!(items.iter().any(|i| i.contains("Terminus")));
+        assert!(items.iter().all(|i| !i.contains("→ Mortal Reminder")));
+
+        // Matrix must place Miss Fortune at ADC (row 3) and Trundle at TOP (row 0)
+        let matrix = res["matchupMatrix"].as_array().unwrap();
+        assert_eq!(matrix[0]["enemy"]["champion"], "Trundle");
+        assert_eq!(matrix[1]["enemy"]["champion"], "Kayn");
+        assert_eq!(matrix[2]["enemy"]["champion"], "Syndra");
+        assert_eq!(matrix[3]["enemy"]["champion"], "Miss Fortune");
+        assert_eq!(matrix[4]["enemy"]["champion"], "Tahm Kench");
     }
 }

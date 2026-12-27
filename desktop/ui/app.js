@@ -758,6 +758,74 @@ function paintDraftBoard() {
         }
         runDraftAnalysis();
       },
+      async onPushFullBuild(payload, statusEl) {
+        if (!payload?.champion) return;
+        if (statusEl) statusEl.textContent = 'Pushing Runes, Spells & Shop Set into League Client…';
+        const parts = [];
+        let anyOk = false;
+
+        if (payload.runes) {
+          try {
+            await invoke('import_runes_cmd', {
+              req: {
+                champion: payload.champion,
+                primaryTreeId: payload.runes.primaryTreeId || null,
+                secondaryTreeId: payload.runes.secondaryTreeId || null,
+                primaryTree: payload.runes.primaryTree || null,
+                secondaryTree: payload.runes.secondaryTree || null,
+                primaryIds: payload.runes.primaryIds || null,
+                secondaryIds: payload.runes.secondaryIds || null,
+                statModIds: payload.runes.statModIds || null,
+                keystone: payload.runes.keystone || null,
+                primary: payload.runes.primary || null,
+                secondary: payload.runes.secondary || null,
+              },
+            });
+            parts.push('<span style="color:var(--good)">✓ Runes</span>');
+            anyOk = true;
+          } catch (err) {
+            parts.push(`<span style="color:var(--critical)">✗ Runes (${esc(String(err).slice(0, 48))})</span>`);
+          }
+        }
+
+        if (payload.spellIds || payload.spells) {
+          try {
+            const spRes = await invoke('import_spells_cmd', {
+              req: {
+                spellIds: Array.isArray(payload.spellIds) ? payload.spellIds : null,
+                spellNames: Array.isArray(payload.spells) ? payload.spells : null,
+              },
+            });
+            parts.push(`<span style="color:var(--good)">✓ Spells (${esc(spRes.flashKey || 'F')})</span>`);
+            anyOk = true;
+          } catch {
+            parts.push('<span style="color:var(--warning)">• Spells (enter Champ Select)</span>');
+          }
+        }
+
+        if (payload.coreItems?.length) {
+          try {
+            await invoke('import_item_set_cmd', {
+              req: {
+                champion: payload.champion,
+                starterItems: payload.starterItems || [],
+                bootsItems: payload.bootsItems || [],
+                coreItems: payload.coreItems,
+                coreItemIds: payload.coreItemIds || [],
+                situationalItems: payload.situationalItems || [],
+                buildLabel: payload.buildLabel || 'Core',
+              },
+            });
+            parts.push('<span style="color:var(--good)">✓ Shop Set</span>');
+            anyOk = true;
+          } catch (err) {
+            parts.push(`<span style="color:var(--critical)">✗ Shop (${esc(String(err).slice(0, 48))})</span>`);
+          }
+        }
+
+        if (statusEl) statusEl.innerHTML = parts.join(' · ');
+        if (anyOk) showToast(`Pushed ${payload.champion} build into League Client.`);
+      },
       async onImportRunes(champName, runes, statusEl) {
         if (!runes || !champName) return;
         if (statusEl) statusEl.textContent = 'Importing rune page into League Client…';
@@ -798,16 +866,19 @@ function paintDraftBoard() {
           if (statusEl) statusEl.innerHTML = `<span style="color:var(--critical)">${esc(err)}</span>`;
         }
       },
-      async onImportItemSet(champName, coreItems, situationalItems, buildLabel, statusEl) {
-        if (!champName || !coreItems?.length) return;
+      async onImportItemSet(payload, statusEl) {
+        if (!payload?.champion || !payload?.coreItems?.length) return;
         if (statusEl) statusEl.textContent = 'Importing Item Set into League Shop…';
         try {
           const r = await invoke('import_item_set_cmd', {
             req: {
-              champion: champName,
-              coreItems,
-              situationalItems: situationalItems || [],
-              buildLabel: buildLabel || 'Core',
+              champion: payload.champion,
+              starterItems: payload.starterItems || [],
+              bootsItems: payload.bootsItems || [],
+              coreItems: payload.coreItems,
+              coreItemIds: payload.coreItemIds || [],
+              situationalItems: payload.situationalItems || [],
+              buildLabel: payload.buildLabel || 'Core',
             },
           });
           if (statusEl) statusEl.innerHTML = `<span style="color:var(--good)">✓ ${esc(r.message)}</span>`;

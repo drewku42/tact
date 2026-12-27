@@ -496,20 +496,55 @@ async fn get_champ_select(state: State<'_, AppState>) -> Result<Value, String> {
         return Ok(json!({ "active": false }));
     };
 
-    let map_slot = |s: &lcu::ChampSelectSlot| {
-        let cid = if s.champion_id > 0 { s.champion_id } else { s.champion_intent_id };
-        json!({
-            "cellId": s.cell_id,
-            "championId": cid,
-            "champion": champ_name_by_id(&static_data, cid),
-            "locked": s.champion_id > 0,
-            "role": s.assigned_position,
-            "isLocal": s.is_local,
-        })
+    let resolve_team_slots = |team: &[lcu::ChampSelectSlot]| -> Vec<(Value, String, Option<String>)> {
+        let names: Vec<Option<String>> = team
+            .iter()
+            .map(|s| {
+                let cid = if s.champion_id > 0 { s.champion_id } else { s.champion_intent_id };
+                champ_name_by_id(&static_data, cid)
+            })
+            .collect();
+        let infer_input: Vec<(Option<&str>, &str, i64, i64)> = team
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                (
+                    names[i].as_deref(),
+                    s.assigned_position.as_str(),
+                    s.spell1_id,
+                    s.spell2_id,
+                )
+            })
+            .collect();
+        let inferred_roles = draft::infer_team_roles(&infer_input);
+
+        team.iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let cid = if s.champion_id > 0 { s.champion_id } else { s.champion_intent_id };
+                let role_str = inferred_roles
+                    .get(i)
+                    .cloned()
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| s.assigned_position.clone());
+                let val = json!({
+                    "cellId": s.cell_id,
+                    "championId": cid,
+                    "champion": names[i],
+                    "locked": s.champion_id > 0,
+                    "role": role_str,
+                    "isLocal": s.is_local,
+                });
+                (val, role_str, names[i].clone())
+            })
+            .collect()
     };
 
-    let my_team: Vec<Value> = sess.my_team.iter().map(map_slot).collect();
-    let their_team: Vec<Value> = sess.their_team.iter().map(map_slot).collect();
+    let my_resolved = resolve_team_slots(&sess.my_team);
+    let their_resolved = resolve_team_slots(&sess.their_team);
+    let my_team: Vec<Value> = my_resolved.iter().map(|(v, _, _)| v.clone()).collect();
+    let their_team: Vec<Value> = their_resolved.iter().map(|(v, _, _)| v.clone()).collect();
+
     let map_bans = |ids: &[i64]| -> Vec<String> {
         ids.iter()
             .filter_map(|&id| champ_name_by_id(&static_data, id))
@@ -519,11 +554,10 @@ async fn get_champ_select(state: State<'_, AppState>) -> Result<Value, String> {
     let their_team_bans = map_bans(&sess.their_team_bans);
     let bans = map_bans(&sess.bans);
     let my_champion = champ_name_by_id(&static_data, sess.my_champion_id);
-    let enemy_laner = sess
-        .their_team
+    let enemy_laner = their_resolved
         .iter()
-        .find(|s| !sess.my_role.is_empty() && s.assigned_position == sess.my_role && s.champion_id > 0)
-        .and_then(|s| champ_name_by_id(&static_data, s.champion_id));
+        .find(|(_, r, ch)| !sess.my_role.is_empty() && *r == sess.my_role && ch.is_some())
+        .and_then(|(_, _, ch)| ch.clone());
 
     Ok(json!({
         "active": true,
@@ -623,7 +657,8 @@ async fn analyze_draft_cmd(state: State<'_, AppState>, input: DraftInput) -> Res
         _ => None,
     };
 
-    let mut result = draft::analyze_draft(
+    // analyze_draft already embeds comp-adapted OP.GG runes & stat shards inside `result["opgg"]`.
+    let result = draft::analyze_draft(
         &input,
         &records,
         &masteries,
@@ -631,9 +666,6 @@ async fn analyze_draft_cmd(state: State<'_, AppState>, input: DraftInput) -> Res
         &candidate_signals,
         &active_focuses,
     );
-    if let Some(opgg) = opgg_data {
-        result["opgg"] = opgg;
-    }
     Ok(result)
 }
 
@@ -757,7 +789,13 @@ async fn import_spells_cmd(
 #[serde(rename_all = "camelCase")]
 pub struct ImportItemSetRequest {
     pub champion: String,
+    #[serde(default)]
+    pub starter_items: Vec<String>,
+    #[serde(default)]
+    pub boots_items: Vec<String>,
     pub core_items: Vec<String>,
+    #[serde(default)]
+    pub core_item_ids: Vec<i64>,
     #[serde(default)]
     pub situational_items: Vec<String>,
     #[serde(default)]
@@ -777,40 +815,130 @@ async fn import_item_set_cmd(
         .find(|(_, name)| draft::norm_champ(name) == champ_norm)
         .and_then(|(id_str, _)| id_str.parse::<i64>().ok());
 
+    const KNOWN_PIVOT_ITEMS: &[(&str, &str)] = &[
+        ("mortal reminder", "3033"),
+        ("lord dominik", "3036"),
+        ("executioner", "3123"),
+        ("terminus", "3302"),
+        ("blade of the ruined king", "3153"),
+        ("quicksilver", "3140"),
+        ("qss", "3140"),
+        ("mercurial scimitar", "3139"),
+        ("hexdrinker", "3155"),
+        ("maw of malmortius", "3156"),
+        ("guardian angel", "3026"),
+        ("zhonya", "3157"),
+        ("plated steelcaps", "3047"),
+        ("mercury's treads", "3111"),
+        ("berserker's greaves", "3006"),
+        ("sorcerer's shoes", "3020"),
+        ("ionian boots", "3158"),
+        ("boots of swiftness", "3009"),
+        ("serylda", "6694"),
+        ("black cleaver", "3071"),
+        ("liandry", "6653"),
+        ("void staff", "3135"),
+        ("cryptbloom", "3137"),
+        ("serpent's fang", "6695"),
+        ("oblivion orb", "3916"),
+        ("morellonomicon", "3165"),
+        ("bramble vest", "3076"),
+        ("thornmail", "3075"),
+        ("chempunk", "6609"),
+        ("banshee", "3102"),
+        ("bloodthirster", "3072"),
+        ("wit's end", "3091"),
+        ("kaenic", "2504"),
+        ("frozen heart", "3110"),
+        ("doran's blade", "1055"),
+        ("doran's ring", "1056"),
+        ("doran's shield", "1054"),
+        ("health potion", "2003"),
+    ];
+
     let resolve_item_ids = |names: &[String]| -> Vec<Value> {
         let mut out = Vec::new();
-        for n in names {
-            let nl = n.trim().to_lowercase();
-            if let Some(id_str) = static_data
-                .items
-                .iter()
-                .find(|(_, name)| name.to_lowercase() == nl)
-                .map(|(id, _)| id.clone())
-                .or_else(|| {
-                    static_data
-                        .items
-                        .iter()
-                        .find(|(_, name)| nl.contains(&name.to_lowercase()))
-                        .map(|(id, _)| id.clone())
-                })
-            {
+        let mut seen = std::collections::HashSet::new();
+        let mut push_id = |id_str: String| {
+            if seen.insert(id_str.clone()) {
                 out.push(json!({ "id": id_str, "count": 1 }));
+            }
+        };
+        for n in names {
+            let trimmed = n.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Prefer SR map-11 exact ID lookup via static_data.item_id_by_name first
+            if let Some(id) = static_data.item_id_by_name(trimmed) {
+                push_id(id.to_string());
+                continue;
+            }
+            // Extract known item keywords from descriptive pivot strings (e.g. "Executioner's Calling (800g) → Mortal Reminder")
+            let nl = trimmed.to_lowercase();
+            let mut matched_kw = false;
+            for &(kw, fallback_id) in KNOWN_PIVOT_ITEMS {
+                if nl.contains(kw) {
+                    push_id(fallback_id.to_string());
+                    matched_kw = true;
+                }
+            }
+            if matched_kw {
+                continue;
+            }
+            if let Some(id_str) = static_data
+                .icons
+                .item
+                .iter()
+                .find(|(name, _)| !name.is_empty() && nl.contains(&name.to_lowercase()))
+                .map(|(_, id)| id.clone())
+            {
+                push_id(id_str);
             }
         }
         out
     };
 
     let mut blocks = Vec::new();
-    let core_entries = resolve_item_ids(&req.core_items);
+
+    // 1. Starter & Boots block
+    let mut start_entries = resolve_item_ids(&req.starter_items);
+    for b in resolve_item_ids(&req.boots_items) {
+        if !start_entries.iter().any(|x| x["id"] == b["id"]) {
+            start_entries.push(b);
+        }
+    }
+    if !start_entries.is_empty() {
+        blocks.push(json!({
+            "type": "Tact Starter & Boots",
+            "items": start_entries,
+        }));
+    }
+
+    // 2. Core Build block (prefer exact OP.GG item IDs when supplied)
+    let core_entries: Vec<Value> = if !req.core_item_ids.is_empty() {
+        req.core_item_ids
+            .iter()
+            .filter(|&&id| id > 0)
+            .map(|id| json!({ "id": id.to_string(), "count": 1 }))
+            .collect()
+    } else {
+        resolve_item_ids(&req.core_items)
+    };
     if !core_entries.is_empty() {
         blocks.push(json!({
             "type": "Tact Core Build",
             "items": core_entries,
         }));
     }
+
+    // 3. Situational Pivots & Vision block
     let mut sit_entries = resolve_item_ids(&req.situational_items);
-    sit_entries.push(json!({ "id": "2055", "count": 1 })); // Control Ward
-    sit_entries.push(json!({ "id": "3363", "count": 1 })); // Farsight Alteration
+    for (id, count) in [("2055", 1), ("3363", 1), ("3364", 1)] {
+        if !sit_entries.iter().any(|x| x["id"] == id) {
+            sit_entries.push(json!({ "id": id, "count": count }));
+        }
+    }
     blocks.push(json!({
         "type": "Tact Situational Pivots & Vision",
         "items": sit_entries,

@@ -83,6 +83,9 @@
       'Essence Reaver': '3508', 'Navori Flickerblade': '6675', 'Infinity Edge': '3031',
       'Kraken Slayer': '6672', "Guinsoo's Rageblade": '3124', "Nashor's Tooth": '3115',
       'Mortal Reminder': '3033', "Lord Dominik's Regards": '3036', 'Collector': '6676',
+      'Ionian Boots of Lucidity': '3158', "Berserker's Greaves": '3006',
+      'Quicksilver Sash': '3140', 'Mercurial Scimitar': '3139', 'Guardian Angel': '3026',
+      "Doran's Blade": '1055',
     };
     const SPELL_KEY = { Flash: 'SummonerFlash', Barrier: 'SummonerBarrier', Heal: 'SummonerHeal', Cleanse: 'SummonerBoost' };
     const RUNE_KEY = {
@@ -315,7 +318,7 @@
               { role: 'support', ally: { champion: 'Nami', isMe: false, locked: true, blind: false, score: 4.5, tag: 'Signature duo' }, enemy: { champion: 'Soraka', isLaneOpp: false, locked: true, blind: false, score: 3.1, tag: 'Punish early' } },
             ],
             banRecommendations: computeBanRecs(lockedState),
-            teamProfile: { ad: 3, ap: 2, tanks: 0, hardCc: 2, adRatioPct: 60.0, warnings: [] },
+            teamProfile: { ad: 2, ap: 1, hybrid: 2, tanks: 0, hardCc: 2, adRatioPct: 60.0, warnings: [] },
             enemyThreats: [
               { kind: 'healing', label: 'Heavy Sustain / Healing', severity: 'high', champions: ['Aatrox', 'Soraka'] },
               { kind: 'tanks', label: 'Armor-Stacking Frontline', severity: 'medium', champions: ['Amumu'] },
@@ -324,6 +327,7 @@
             situationalPivots: [
               { priority: 'high', category: 'Anti-Heal + Armor Pen (1 Slot)', item: "Executioner's Calling (800g) → Mortal Reminder (3rd)", reason: 'Solves Aatrox/Soraka healing and Amumu armor in one Last Whisper slot.' },
               { priority: 'high', category: 'CC Survival', item: 'Cleanse or Quicksilver Sash (1300g) → Mercurial Scimitar', reason: 'Malzahar R + Amumu R can end fights instantly if you dash forward blindly.' },
+              { priority: 'medium', category: 'Anti-Burst', item: 'Guardian Angel (4th)', reason: 'Protects your shutdown in late Baron/Soul fights.' },
             ],
             recommendations: scoreRecsForStyle(BASE_RECS, 'balanced'),
             opgg: {
@@ -332,13 +336,16 @@
                 primaryTree: 'Precision', secondaryTree: 'Inspiration', keystone: 'Press the Attack',
                 primary: ['Presence of Mind', 'Legend: Bloodline', 'Cut Down'],
                 secondary: ['Magical Footwear', 'Biscuit Delivery'],
+                statModIds: [5005, 5008, 5013],
                 adaptations: ['Cut Down (2+ tanks)', 'Tenacity shard (3+ CC)'],
               },
               summonerSpells: ['Flash', 'Cleanse'],
               summonerSpellIds: [4, 1],
+              starter: { items: ["Doran's Blade"] },
+              boots: { items: ['Ionian Boots of Lucidity'] },
               coreBuilds: [
-                { items: ['Essence Reaver', 'Navori Flickerblade', 'Mortal Reminder'] },
-                { items: ['Collector', 'Navori Flickerblade', 'Infinity Edge'] },
+                { items: ['Essence Reaver', 'Navori Flickerblade', 'Mortal Reminder'], itemIds: [3508, 6675, 3033] },
+                { items: ['Collector', 'Navori Flickerblade', 'Infinity Edge'], itemIds: [6676, 6675, 3031] },
               ],
               skillOrder: 'Q > E > W',
             },
@@ -575,6 +582,11 @@
             s.analysis.banRecommendations = computeBanRecs(s.state);
             mount();
           },
+          onPushFullBuild(payload, statusEl) {
+            if (statusEl) {
+              statusEl.innerHTML = `<span style="color:#34f0cb">✓ Runes · ✓ Spells (F) · ✓ Shop Set (${payload.champion})</span>`;
+            }
+          },
           onImportRunes(champ, runes, statusEl) {
             if (statusEl) {
               statusEl.textContent = `✓ Imported "Tact: ${champ}" (${runes.keystone}) to League Client`;
@@ -587,9 +599,9 @@
               statusEl.style.color = '#34f0cb';
             }
           },
-          onImportItemSet(champ, coreItems, pivotItems, label, statusEl) {
+          onImportItemSet(payload, statusEl) {
             if (statusEl) {
-              statusEl.textContent = `✓ Saved "Tact: ${champ} (${label})" to League Shop (${coreItems.length} core, ${pivotItems.length} pivots)`;
+              statusEl.textContent = `✓ Saved "Tact: ${payload.champion} (${payload.buildLabel})" to League Shop (${(payload.coreItems || []).length} core, ${(payload.situationalItems || []).length} pivots)`;
               statusEl.style.color = '#34f0cb';
             }
           },

@@ -323,18 +323,7 @@ pub async fn get_champ_select_session() -> Result<Option<ChampSelectSession>, St
         .map(|s| if s.champion_id > 0 { s.champion_id } else { s.champion_intent_id })
         .unwrap_or(0);
 
-    let parse_bans = |key: &str| -> Vec<i64> {
-        raw["bans"][key]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|b| b.as_i64().filter(|&x| x > 0))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let my_team_bans = parse_bans("myTeamBans");
-    let their_team_bans = parse_bans("theirTeamBans");
+    let (my_team_bans, their_team_bans) = extract_champ_select_bans(&raw, &my_team);
     let mut bans = my_team_bans.clone();
     bans.extend_from_slice(&their_team_bans);
 
@@ -352,6 +341,63 @@ pub async fn get_champ_select_session() -> Result<Option<ChampSelectSession>, St
         my_team_bans,
         their_team_bans,
     }))
+}
+
+/// Extracts Blue (ally) and Red (enemy) banned champion IDs from both `raw["bans"]`
+/// and completed `"ban"` actions in `raw["actions"]` (modern LCU frequently populates
+/// only `actions` during and after the ban phase).
+pub(crate) fn extract_champ_select_bans(
+    raw: &Value,
+    my_team: &[ChampSelectSlot],
+) -> (Vec<i64>, Vec<i64>) {
+    let parse_bans = |key: &str| -> Vec<i64> {
+        raw["bans"][key]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|b| b.as_i64().filter(|&x| x > 0))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut my_team_bans = parse_bans("myTeamBans");
+    let mut their_team_bans = parse_bans("theirTeamBans");
+
+    let my_cells: std::collections::HashSet<i64> = my_team.iter().map(|s| s.cell_id).collect();
+
+    if let Some(groups) = raw["actions"].as_array() {
+        for g in groups {
+            let Some(acts) = g.as_array() else { continue };
+            for a in acts {
+                if a["type"].as_str() != Some("ban") {
+                    continue;
+                }
+                if a["completed"].as_bool() != Some(true) {
+                    continue;
+                }
+                let cid = a["championId"].as_i64().unwrap_or(0);
+                if cid <= 0 {
+                    continue;
+                }
+                let is_ally = a["isAllyAction"].as_bool().unwrap_or_else(|| {
+                    a["actorCellId"]
+                        .as_i64()
+                        .map(|c| my_cells.contains(&c))
+                        .unwrap_or(false)
+                });
+                let target = if is_ally {
+                    &mut my_team_bans
+                } else {
+                    &mut their_team_bans
+                };
+                if !target.contains(&cid) {
+                    target.push(cid);
+                }
+            }
+        }
+    }
+
+    (my_team_bans, their_team_bans)
 }
 
 pub(crate) fn detect_champ_select_phase(raw: &Value) -> &'static str {
@@ -465,17 +511,41 @@ pub async fn import_item_set(
         .as_i64()
         .filter(|&id| id > 0)
         .ok_or_else(|| "Could not resolve current League summoner ID.".to_string())?;
+    let account_id = summoner["accountId"]
+        .as_i64()
+        .filter(|&id| id > 0)
+        .unwrap_or(summoner_id);
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
 
     let endpoint = format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets");
     let mut existing = lcu_get(&info, &endpoint)
         .await
-        .unwrap_or_else(|_| serde_json::json!({ "itemSets": [], "accountId": summoner_id }));
+        .unwrap_or_else(|_| serde_json::json!({ "itemSets": [], "accountId": account_id, "timestamp": now_ms }));
 
     let mut sets = existing["itemSets"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     sets.retain(|s| !s["title"].as_str().unwrap_or("").starts_with("Tact:"));
+
+    // Ensure every block includes Riot's required LCU Item Set block fields so the client never drops it.
+    let normalized_blocks: Vec<Value> = blocks
+        .into_iter()
+        .map(|mut b| {
+            if let Some(obj) = b.as_object_mut() {
+                obj.entry("hideIfSummonerSpell".to_string()).or_insert_with(|| Value::String(String::new()));
+                obj.entry("showIfSummonerSpell".to_string()).or_insert_with(|| Value::String(String::new()));
+                obj.entry("recMath".to_string()).or_insert_with(|| Value::Bool(false));
+                obj.entry("minSummonerLevel".to_string()).or_insert_with(|| serde_json::json!(-1));
+                obj.entry("maxSummonerLevel".to_string()).or_insert_with(|| serde_json::json!(-1));
+            }
+            b
+        })
+        .collect();
 
     let associated_champions: Vec<i64> = champion_id.into_iter().collect();
     sets.insert(
@@ -488,8 +558,11 @@ pub async fn import_item_set(
             "mode": "any",
             "associatedChampions": associated_champions,
             "associatedMaps": [11, 12],
-            "blocks": blocks,
+            "blocks": normalized_blocks,
+            "preferredItemSlots": [],
             "sortrank": 0,
+            "startedFrom": "blank",
+            "timestamp": now_ms,
             "isGlobalForChampions": associated_champions.is_empty(),
             "isGlobalForMaps": true,
         }),
@@ -497,11 +570,22 @@ pub async fn import_item_set(
 
     if let Some(obj) = existing.as_object_mut() {
         obj.insert("itemSets".to_string(), Value::Array(sets));
+        obj.insert("timestamp".to_string(), serde_json::json!(now_ms));
+        obj.entry("accountId".to_string()).or_insert_with(|| serde_json::json!(account_id));
     } else {
-        existing = serde_json::json!({ "accountId": summoner_id, "itemSets": sets });
+        existing = serde_json::json!({ "accountId": account_id, "timestamp": now_ms, "itemSets": sets });
     }
 
-    lcu_request(&info, reqwest::Method::PUT, &endpoint, Some(existing)).await?;
+    if let Err(primary_err) = lcu_request(&info, reqwest::Method::PUT, &endpoint, Some(existing.clone())).await {
+        if account_id != summoner_id {
+            let fallback_ep = format!("/lol-item-sets/v1/item-sets/{account_id}/sets");
+            lcu_request(&info, reqwest::Method::PUT, &fallback_ep, Some(existing))
+                .await
+                .map_err(|_| primary_err)?;
+        } else {
+            return Err(primary_err);
+        }
+    }
     Ok(format!("Imported \"{title}\" into your League in-game Shop."))
 }
 
@@ -550,5 +634,25 @@ mod tests {
             detect_champ_select_phase(&serde_json::json!({ "timer": { "phase": "FINALIZATION" }, "actions": [] })),
             "finalization"
         );
+    }
+
+    #[test]
+    fn extracts_bans_from_completed_actions_when_bans_array_is_empty() {
+        let raw = serde_json::json!({
+            "bans": { "myTeamBans": [], "theirTeamBans": [] },
+            "actions": [
+                [
+                    { "type": "ban", "completed": true, "championId": 103, "isAllyAction": true, "actorCellId": 0 },
+                    { "type": "ban", "completed": true, "championId": 238, "isAllyAction": true, "actorCellId": 1 },
+                    { "type": "ban", "completed": false, "championId": 157, "isAllyAction": true, "actorCellId": 2 },
+                    { "type": "ban", "completed": true, "championId": 81, "isAllyAction": false, "actorCellId": 5 },
+                    { "type": "ban", "completed": true, "championId": 51, "isAllyAction": false, "actorCellId": 6 },
+                    { "type": "pick", "completed": true, "championId": 145, "isAllyAction": true, "actorCellId": 3 }
+                ]
+            ]
+        });
+        let (my_bans, their_bans) = extract_champ_select_bans(&raw, &[]);
+        assert_eq!(my_bans, vec![103, 238]);
+        assert_eq!(their_bans, vec![81, 51]);
     }
 }
