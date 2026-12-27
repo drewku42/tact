@@ -243,6 +243,8 @@ pub struct DraftInput {
     pub ally_slots: Vec<DraftSlot>,
     #[serde(default)]
     pub enemy_slots: Vec<DraftSlot>,
+    #[serde(default)]
+    pub style: Option<String>,
 }
 
 /// Optional live OP.GG pairwise matchup data fetched in parallel for top candidate picks.
@@ -1264,8 +1266,63 @@ pub fn analyze_draft(
         .count() as f64;
     let early_strength = round_dec((2.6 + (ally_early_cnt - enemy_early_cnt) * 0.65).clamp(0.8, 4.9), 1);
 
+    // 7. Ban Phase Recommendations (Top 10 Role Bans + Top 10 Overall Bans, excluding already banned/picked/my main)
+    let style = input
+        .style
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| matches!(s.as_str(), "lane" | "balanced" | "team"))
+        .unwrap_or_else(|| "balanced".to_string());
+
+    let role_ban_pool: &[&str] = match role.as_str() {
+        "adc" => &[
+            "Caitlyn", "Draven", "Smolder", "Jinx", "Miss Fortune", "Xayah", "Twitch", "Sivir",
+            "Zeri", "Samira", "Nilah", "Kog'Maw",
+        ],
+        "support" => &[
+            "Blitzcrank", "Nautilus", "Thresh", "Lux", "Morgana", "Pyke", "Lulu", "Milio",
+            "Soraka", "Leona", "Zyra", "Nami",
+        ],
+        "jungle" => &[
+            "Viego", "Amumu", "Nocturne", "Kayn", "Master Yi", "Briar", "Shaco", "Lee Sin",
+            "Kha'Zix", "Evelynn", "Graves", "Ekko",
+        ],
+        "mid" => &[
+            "Zed", "Yasuo", "Yone", "Malzahar", "Syndra", "Ahri", "Sylas", "LeBlanc",
+            "Katarina", "Fizz", "Viktor", "Mel",
+        ],
+        "top" => &[
+            "Darius", "Aatrox", "Mordekaiser", "Ambessa", "Illaoi", "Yorick", "Jax", "Fiora",
+            "Riven", "Malphite", "Sett", "Garen",
+        ],
+        _ => &[
+            "Caitlyn", "Draven", "Smolder", "Jinx", "Blitzcrank", "Zed", "Yone", "Darius",
+            "Viego", "Lux",
+        ],
+    };
+    let overall_ban_pool: &[&str] = &[
+        "Mel", "Yone", "Lux", "Amumu", "Darius", "Zed", "Smolder", "Viego", "Blitzcrank",
+        "Draven", "Malzahar", "Aatrox", "Yasuo", "Nocturne",
+    ];
+    let filter_bans = |pool: &[&str]| -> Vec<Value> {
+        pool.iter()
+            .filter(|&&c| {
+                let nk = norm_champ(c);
+                !unavailable.contains(&nk) && my_champ_norm.as_deref() != Some(nk.as_str())
+            })
+            .take(10)
+            .enumerate()
+            .map(|(i, &c)| json!({ "rank": i + 1, "champion": c }))
+            .collect()
+    };
+    let ban_recommendations = json!({
+        "roleBans": filter_bans(role_ban_pool),
+        "overallBans": filter_bans(overall_ban_pool),
+    });
+
     json!({
         "role": role,
+        "style": style,
         "myChampion": my_champ,
         "activeChampion": active_champ,
         "enemyLaner": enemy_lane,
@@ -1284,6 +1341,7 @@ pub fn analyze_draft(
             "earlyStrength": early_strength,
         },
         "matchupMatrix": matrix_rows,
+        "banRecommendations": ban_recommendations,
         "teamProfile": {
             "ad": ally_ad,
             "ap": ally_ap,
@@ -1354,6 +1412,7 @@ mod tests {
             bans: vec!["Caitlyn".into()],
             ally_slots: vec![],
             enemy_slots: vec![],
+            style: None,
         };
         let recs = vec![sample_game("Lucian", "adc", true, 900.0)];
         let res = analyze_draft(&input, &recs, &[], None, &HashMap::new(), &[]);
@@ -1363,13 +1422,16 @@ mod tests {
         assert!(!cats.contains(&"Anti-Tank"));
         assert!(cats.contains(&"CC Survival"));
 
-        // Verify 5v5 matrix & summary are generated cleanly
+        // Verify 5v5 matrix, ban recommendations & summary are generated cleanly
         let matrix = res["matchupMatrix"].as_array().unwrap();
         assert_eq!(matrix.len(), 5);
         assert_eq!(matrix[3]["ally"]["isMe"], true);
         assert!(matrix[3]["ally"]["score"].is_null());
         assert!(matrix[4]["ally"]["score"].as_f64().unwrap() >= 4.0); // Lucian + Nami signature duo
         assert!(res["selectedSummary"]["synergyAvg"].as_f64().unwrap() > 2.5);
+        let role_bans = res["banRecommendations"]["roleBans"].as_array().unwrap();
+        assert!(!role_bans.is_empty());
+        assert!(role_bans.iter().all(|b| b["champion"] != "Caitlyn")); // already banned
     }
 
     #[test]
@@ -1383,6 +1445,7 @@ mod tests {
             bans: vec!["Lucian".into()],
             ally_slots: vec![],
             enemy_slots: vec![],
+            style: Some("lane".into()),
         };
         let masteries = vec![
             ChampionMastery { champion_id: 145, champion: "Kai'Sa".into(), level: 7, points: 95_000 },

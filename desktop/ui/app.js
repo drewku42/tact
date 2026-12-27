@@ -637,6 +637,8 @@ function scoreboard(d) {
 // ---- Draft & Matchup Board (Single-Window Focus Mode + 5v5 Matrix + 1-Click Import) ---
 const draftState = {
   role: 'adc',
+  phase: 'pick',
+  style: 'balanced',
   myChampion: '',
   enemyLaner: '',
   allySlots: createEmptySlots(),
@@ -646,6 +648,8 @@ const draftState = {
   liveActive: false,
   focusMode: false,
   leftTab: 'builds',
+  centerTab: 'matchups',
+  buildIdx: 0,
   loading: false,
   error: null,
   lastAnalysis: null,
@@ -663,6 +667,8 @@ function paintDraftBoard() {
     error: draftState.error,
     focusMode: draftState.focusMode,
     activeLeftTab: draftState.leftTab,
+    activeCenterTab: draftState.centerTab,
+    activeBuildIdx: draftState.buildIdx,
     flashKey: state.settings?.flashKey || 'F',
     championList: art.championList || [],
     iconFn: icon,
@@ -677,6 +683,8 @@ function paintDraftBoard() {
       onLoadDemo() {
         const demo = createDemoDraftState();
         Object.assign(draftState, demo);
+        draftState.centerTab = 'matchups';
+        draftState.buildIdx = 0;
         runDraftAnalysis();
       },
       onClear() {
@@ -687,6 +695,7 @@ function paintDraftBoard() {
         draftState.enemySlots = createEmptySlots();
         draftState.myBans = [];
         draftState.enemyBans = [];
+        draftState.buildIdx = 0;
         runDraftAnalysis();
       },
       onRoleChange(newRole) {
@@ -701,8 +710,29 @@ function paintDraftBoard() {
         draftState.leftTab = tab;
         paintDraftBoard();
       },
+      onCenterTabChange(tab) {
+        draftState.centerTab = tab;
+        paintDraftBoard();
+      },
+      onBuildSelect(idx) {
+        draftState.buildIdx = idx;
+        paintDraftBoard();
+      },
+      onStyleChange(style) {
+        draftState.style = style;
+        runDraftAnalysis();
+      },
+      onBanRecommendClick(champName) {
+        const idx = draftState.myBans.findIndex((b) => !b);
+        if (idx >= 0) draftState.myBans[idx] = champName;
+        else if (draftState.myBans.length < 5) draftState.myBans.push(champName);
+        else draftState.myBans[4] = champName;
+        showToast(`Added ${champName} to Ban strip`);
+        runDraftAnalysis();
+      },
       onPickRecommendation(champName) {
         draftState.myChampion = champName;
+        draftState.buildIdx = 0;
         const idx = ROLES.indexOf(draftState.role);
         if (idx >= 0 && draftState.allySlots[idx]) {
           draftState.allySlots[idx].champion = champName;
@@ -763,6 +793,24 @@ function paintDraftBoard() {
             },
           });
           if (statusEl) statusEl.innerHTML = `<span style="color:var(--good)">✓ ${esc(r.message)} (Flash on ${esc(r.flashKey)})</span>`;
+          showToast(r.message);
+        } catch (err) {
+          if (statusEl) statusEl.innerHTML = `<span style="color:var(--critical)">${esc(err)}</span>`;
+        }
+      },
+      async onImportItemSet(champName, coreItems, situationalItems, buildLabel, statusEl) {
+        if (!champName || !coreItems?.length) return;
+        if (statusEl) statusEl.textContent = 'Importing Item Set into League Shop…';
+        try {
+          const r = await invoke('import_item_set_cmd', {
+            req: {
+              champion: champName,
+              coreItems,
+              situationalItems: situationalItems || [],
+              buildLabel: buildLabel || 'Core',
+            },
+          });
+          if (statusEl) statusEl.innerHTML = `<span style="color:var(--good)">✓ ${esc(r.message)}</span>`;
           showToast(r.message);
         } catch (err) {
           if (statusEl) statusEl.innerHTML = `<span style="color:var(--critical)">${esc(err)}</span>`;

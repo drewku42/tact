@@ -257,6 +257,7 @@ pub struct ChampSelectSlot {
 #[serde(rename_all = "camelCase")]
 pub struct ChampSelectSession {
     pub active: bool,
+    pub phase: String,
     pub local_cell_id: i64,
     pub my_role: String,
     pub my_champion_id: i64,
@@ -337,8 +338,31 @@ pub async fn get_champ_select_session() -> Result<Option<ChampSelectSession>, St
     let mut bans = my_team_bans.clone();
     bans.extend_from_slice(&their_team_bans);
 
+    let timer_phase = raw["timer"]["phase"].as_str().unwrap_or("");
+    let ban_in_progress = raw["actions"]
+        .as_array()
+        .map(|groups| {
+            groups.iter().any(|g| {
+                g.as_array().map(|acts| {
+                    acts.iter().any(|a| {
+                        a["type"].as_str() == Some("ban") && a["isInProgress"].as_bool() == Some(true)
+                    })
+                }).unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+    let phase = if timer_phase.eq_ignore_ascii_case("PLANNING") || ban_in_progress {
+        "ban"
+    } else if timer_phase.eq_ignore_ascii_case("FINALIZATION") {
+        "finalization"
+    } else {
+        "pick"
+    }
+    .to_string();
+
     Ok(Some(ChampSelectSession {
         active: true,
+        phase,
         local_cell_id: local_cell,
         my_role,
         my_champion_id,
@@ -419,6 +443,60 @@ pub async fn import_summoner_spells(spell1_id: i64, spell2_id: i64) -> Result<St
     )
     .await?;
     Ok("Updated your Summoner Spells in Champ Select.".to_string())
+}
+
+/// 1-click import a comp-adapted Item Set into the local League Client in-game Shop.
+/// Replaces any previous `Tact:` item set cleanly without touching the user's own sets.
+pub async fn import_item_set(
+    champion_id: Option<i64>,
+    title: &str,
+    blocks: Vec<Value>,
+) -> Result<String, String> {
+    let info = find_lockfile()
+        .ok_or_else(|| "League Client is not running — launch League to import item sets.".to_string())?;
+    let summoner = lcu_get(&info, "/lol-summoner/v1/current-summoner").await?;
+    let summoner_id = summoner["summonerId"]
+        .as_i64()
+        .filter(|&id| id > 0)
+        .ok_or_else(|| "Could not resolve current League summoner ID.".to_string())?;
+
+    let endpoint = format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets");
+    let mut existing = lcu_get(&info, &endpoint)
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "itemSets": [], "accountId": summoner_id }));
+
+    let mut sets = existing["itemSets"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    sets.retain(|s| !s["title"].as_str().unwrap_or("").starts_with("Tact:"));
+
+    let associated_champions: Vec<i64> = champion_id.into_iter().collect();
+    sets.insert(
+        0,
+        serde_json::json!({
+            "uid": "tact-live-build",
+            "title": title,
+            "type": "custom",
+            "map": "any",
+            "mode": "any",
+            "associatedChampions": associated_champions,
+            "associatedMaps": [11, 12],
+            "blocks": blocks,
+            "sortrank": 0,
+            "isGlobalForChampions": associated_champions.is_empty(),
+            "isGlobalForMaps": true,
+        }),
+    );
+
+    if let Some(obj) = existing.as_object_mut() {
+        obj.insert("itemSets".to_string(), Value::Array(sets));
+    } else {
+        existing = serde_json::json!({ "accountId": summoner_id, "itemSets": sets });
+    }
+
+    lcu_request(&info, reqwest::Method::PUT, &endpoint, Some(existing)).await?;
+    Ok(format!("Imported \"{title}\" into your League in-game Shop."))
 }
 
 #[cfg(test)]

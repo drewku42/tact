@@ -518,6 +518,7 @@ async fn get_champ_select(state: State<'_, AppState>) -> Result<Value, String> {
 
     Ok(json!({
         "active": true,
+        "phase": sess.phase,
         "myRole": sess.my_role,
         "myChampion": my_champion,
         "enemyLaner": enemy_laner,
@@ -741,6 +742,75 @@ async fn import_spells_cmd(
 
     let msg = lcu::import_summoner_spells(ids[0], ids[1]).await?;
     Ok(json!({ "ok": true, "message": msg, "flashKey": cfg.flash_key }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportItemSetRequest {
+    pub champion: String,
+    pub core_items: Vec<String>,
+    #[serde(default)]
+    pub situational_items: Vec<String>,
+    #[serde(default)]
+    pub build_label: Option<String>,
+}
+
+#[tauri::command]
+async fn import_item_set_cmd(
+    state: State<'_, AppState>,
+    req: ImportItemSetRequest,
+) -> Result<Value, String> {
+    let static_data = state.riot.static_data().await;
+    let champ_norm = draft::norm_champ(&req.champion);
+    let champ_id = static_data
+        .champions
+        .iter()
+        .find(|(_, name)| draft::norm_champ(name) == champ_norm)
+        .and_then(|(id_str, _)| id_str.parse::<i64>().ok());
+
+    let resolve_item_ids = |names: &[String]| -> Vec<Value> {
+        let mut out = Vec::new();
+        for n in names {
+            let nl = n.trim().to_lowercase();
+            if let Some(id_str) = static_data
+                .items
+                .iter()
+                .find(|(_, name)| name.to_lowercase() == nl)
+                .map(|(id, _)| id.clone())
+                .or_else(|| {
+                    static_data
+                        .items
+                        .iter()
+                        .find(|(_, name)| nl.contains(&name.to_lowercase()))
+                        .map(|(id, _)| id.clone())
+                })
+            {
+                out.push(json!({ "id": id_str, "count": 1 }));
+            }
+        }
+        out
+    };
+
+    let mut blocks = Vec::new();
+    let core_entries = resolve_item_ids(&req.core_items);
+    if !core_entries.is_empty() {
+        blocks.push(json!({
+            "type": "Tact Core Build",
+            "items": core_entries,
+        }));
+    }
+    let mut sit_entries = resolve_item_ids(&req.situational_items);
+    sit_entries.push(json!({ "id": "2055", "count": 1 })); // Control Ward
+    sit_entries.push(json!({ "id": "3363", "count": 1 })); // Farsight Alteration
+    blocks.push(json!({
+        "type": "Tact Situational Pivots & Vision",
+        "items": sit_entries,
+    }));
+
+    let label = req.build_label.as_deref().unwrap_or("Core");
+    let title = format!("Tact: {} ({})", req.champion, label);
+    let msg = lcu::import_item_set(champ_id, &title, blocks).await?;
+    Ok(json!({ "ok": true, "message": msg }))
 }
 
 #[tauri::command]
@@ -1322,6 +1392,7 @@ pub fn run() {
             analyze_draft_cmd,
             import_runes_cmd,
             import_spells_cmd,
+            import_item_set_cmd,
             get_overlay_state,
             set_overlay_visible,
             toggle_overlay_click_through,
