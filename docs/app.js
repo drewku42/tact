@@ -404,7 +404,7 @@ async function wireDownloads() {
     });
     if (!res.ok) return;
     const rel = await res.json();
-    const tag = rel.tag_name || 'v0.7.0';
+    const tag = rel.tag_name || 'v0.7.1';
     const picked = pickAssets(rel.assets);
 
     const winLink = document.getElementById('dl-win');

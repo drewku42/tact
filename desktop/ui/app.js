@@ -1139,7 +1139,7 @@ async function renderSettings(notice = '') {
     <section class="card">
       <h2>App Updates &amp; About Tact</h2>
       <div class="row" style="margin-bottom:8px">
-        <span class="small">Installed version: <b>v0.7.0</b></span>
+        <span class="small">Installed version: <b>v0.7.1</b></span>
         <span class="spacer"></span>
         <button id="btn-check-update" type="button">Check for Updates</button>
         <button id="btn-install-update" class="primary" type="button" ${state.updateInfo?.available ? '' : 'hidden'}>Install &amp; Restart</button>
@@ -1222,7 +1222,7 @@ async function renderSettings(notice = '') {
         updStatus.innerHTML = `<span style="color:var(--gold)"><b>Update v${esc(res.version)} available!</b> Click Install &amp; Restart to upgrade.</span>`;
         btnInstUpd.hidden = false;
       } else {
-        updStatus.innerHTML = `<span style="color:var(--good)">✓ Tact v${esc(res?.currentVersion || '0.7.0')} is up to date.</span>`;
+        updStatus.innerHTML = `<span style="color:var(--good)">✓ Tact v${esc(res?.currentVersion || '0.7.1')} is up to date.</span>`;
       }
     } catch (err) {
       updStatus.innerHTML = `<span style="color:var(--text-secondary)">${esc(err)}</span>`;
