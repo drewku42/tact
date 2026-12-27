@@ -1,6 +1,6 @@
 [package]
 name = "lol-coach"
-version = "0.6.0"
+version = "0.7.0"
 description = "Tact — ultra-light native Rust League of Legends companion with single-monitor HUD, Draft AI, 1-click LCU import, and live build pivots."
 authors = ["drewku42"]
 license = "MIT"

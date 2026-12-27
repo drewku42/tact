@@ -25,7 +25,10 @@ jobs:
         run: |
           node --check desktop/ui/bridge.js
           node --check desktop/ui/app.js
+          node --check desktop/ui/draft_view.js
+          node --check desktop/ui/icons.js
           node --check desktop/ui/overlay.js
+          node --check desktop/ui/prototypes.js
           if [ -f docs/app.js ]; then node --check docs/app.js; fi
       - name: Run Node plugin tests
         run: npm test
@@ -85,9 +88,10 @@ jobs:
           releaseBody: |
             ## Tact ${{ github.ref_name }}
             Native Tauri 2 + pure Rust companion for League of Legends — 100% deterministic, ad-free, and built for single-monitor play.
-            - **5-Factor Draft Pick Engine** (Mastery + Personal WR + OP.GG Matchups + Comp Synergy + AD/AP Balance)
-            - **1-Click LCU Rune & Spell Import**
-            - **Single-Monitor Transparent HUD Overlay** with real-time **Next Buy** build adapter
+            - **Redesigned 3-Column Draft Board & Ban Phase** — 5v5 synergy/counter matrix, Top 10 Role & Overall Bans, `Lane | Balanced | Team` pick style toggle, Build `#1/#2` switcher, and comp-adapted minor runes & stat shards
+            - **1-Click LCU Runes, Spells & Shop Item Set Import** — writes core + situational pivots directly into League's in-game shop
+            - **Expandable In-Game Live Shop Advisor (`Ctrl+Shift+I` + Auto on Death)** — champion-specific OP.GG patch core builds, live Data Dragon component gold subtraction, gold/kill-weighted AD/AP enemy danger split, snowball/behind scoring, and Tier-2 boot advisor
+            - **3 Live HUD Layouts (`Ctrl+Shift+P`)** — Pill Bar, Ghost Minimal, and Split Wings with live item spikes, objectives, bounties, and tempo
             - **Signed Auto-Updates** included automatically
           releaseDraft: false
           prerelease: false
