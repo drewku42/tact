@@ -1486,6 +1486,17 @@ body.draft-focus .main-view {
   background: rgba(44, 230, 194, 0.18);
   color: #34f0cb !important;
 }
+.db-rune-adapt {
+  font-size: 10px;
+  font-weight: 600;
+  color: #4ff0d0;
+  background: rgba(44, 230, 194, 0.08);
+  border: 1px solid rgba(44, 230, 194, 0.28);
+  border-radius: 5px;
+  padding: 4px 6px;
+  line-height: 1.35;
+}
+.db-rune-adapt span { color: var(--gold); font-weight: 800; }
 
 
 

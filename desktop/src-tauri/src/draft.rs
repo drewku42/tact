@@ -1331,6 +1331,14 @@ pub fn analyze_draft(
         "overallBans": filter_bans(overall_ban_pool),
     });
 
+    let mut opgg_out = opgg_data.cloned().unwrap_or(Value::Null);
+    let enemy_laner_bully = enemy_lane.map(|e| traits_of(e).early_bully).unwrap_or(false);
+    let rune_adaptations = if !opgg_out.is_null() {
+        adapt_opgg_runes_for_comp(&mut opgg_out, tanks.len(), hard_cc.len(), enemy_laner_bully)
+    } else {
+        Vec::new()
+    };
+
     json!({
         "role": role,
         "style": style,
@@ -1364,7 +1372,8 @@ pub fn analyze_draft(
         "enemyThreats": threats,
         "situationalPivots": pivots,
         "recommendations": recommendations.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
-        "opgg": opgg_data.cloned().unwrap_or(Value::Null),
+        "opgg": opgg_out,
+        "runeAdaptations": rune_adaptations,
         "gamePlan": {
             "early": early_plan,
             "mid": mid_plan,
@@ -1372,6 +1381,81 @@ pub fn analyze_draft(
             "focusReminders": focus_reminders,
         },
     })
+}
+
+/// Adapts OP.GG minor runes and defensive stat shards to the live enemy team comp so 1-click LCU
+/// rune import automatically applies anti-tank / anti-CC / anti-bully tweaks.
+pub(crate) fn adapt_opgg_runes_for_comp(
+    opgg: &mut Value,
+    enemy_tanks: usize,
+    enemy_hard_cc: usize,
+    enemy_laner_is_bully: bool,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Some(runes) = opgg.get_mut("runes").and_then(|v| v.as_object_mut()) else {
+        return notes;
+    };
+
+    // 1. Precision Row 3: Cut Down (8017) vs Coup de Grace (8014)
+    if let Some(primary) = runes.get_mut("primary").and_then(|v| v.as_array_mut()) {
+        if enemy_tanks >= 2 {
+            if let Some(slot) = primary.iter_mut().find(|x| x.as_str() == Some("Coup de Grace")) {
+                *slot = json!("Cut Down");
+                if let Some(ids) = runes.get_mut("primaryIds").and_then(|v| v.as_array_mut()) {
+                    for id in ids.iter_mut() {
+                        if id.as_i64() == Some(8014) {
+                            *id = json!(8017);
+                        }
+                    }
+                }
+                notes.push("Cut Down (2+ tanks)".to_string());
+            }
+        } else if enemy_tanks == 0 {
+            if let Some(slot) = primary.iter_mut().find(|x| x.as_str() == Some("Cut Down")) {
+                *slot = json!("Coup de Grace");
+                if let Some(ids) = runes.get_mut("primaryIds").and_then(|v| v.as_array_mut()) {
+                    for id in ids.iter_mut() {
+                        if id.as_i64() == Some(8017) {
+                            *id = json!(8014);
+                        }
+                    }
+                }
+                notes.push("Coup de Grace (0 tanks)".to_string());
+            }
+        }
+    }
+
+    // 2. Defensive Stat Shard (Row 3): 5013 Tenacity & Slow Resist vs 5011 Flat HP vs 5001 Scaling HP
+    let target_shard: Option<(i64, &str)> = if enemy_hard_cc >= 3 {
+        Some((5013, "Tenacity shard (3+ CC)"))
+    } else if enemy_laner_is_bully {
+        Some((5011, "Flat HP shard (lane bully)"))
+    } else {
+        None
+    };
+
+    if let Some((shard_id, note)) = target_shard {
+        let mut shards: Vec<i64> = runes
+            .get("statModIds")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+            .unwrap_or_default();
+        if shards.len() >= 3 {
+            if shards[2] != shard_id {
+                shards[2] = shard_id;
+                runes.insert("statModIds".to_string(), json!(shards));
+                notes.push(note.to_string());
+            }
+        } else {
+            runes.insert("statModIds".to_string(), json!([5005, 5008, shard_id]));
+            notes.push(note.to_string());
+        }
+    }
+
+    if !notes.is_empty() {
+        runes.insert("adaptations".to_string(), json!(notes));
+    }
+    notes
 }
 
 #[cfg(test)]
@@ -1542,5 +1626,36 @@ mod tests {
         assert_eq!(team_res["style"], "team");
         assert!(lucian_lane > lucian_team, "Lane style should boost Lucian ({lucian_lane} vs {lucian_team})");
         assert!(kaisa_team > kaisa_lane, "Team style should boost Kai'Sa ({kaisa_team} vs {kaisa_lane})");
+    }
+
+    #[test]
+    fn adapts_minor_runes_and_shards_for_tanks_and_cc() {
+        let mut opgg_tanks = json!({
+            "runes": {
+                "primary": ["Presence of Mind", "Legend: Bloodline", "Coup de Grace"],
+                "primaryIds": [8005, 8009, 9103, 8014],
+                "statModIds": [5005, 5008, 5001]
+            }
+        });
+        let notes = adapt_opgg_runes_for_comp(&mut opgg_tanks, 2, 3, false);
+        assert!(notes.iter().any(|n| n.contains("Cut Down")));
+        assert!(notes.iter().any(|n| n.contains("Tenacity")));
+        assert_eq!(opgg_tanks["runes"]["primary"][2], "Cut Down");
+        assert_eq!(opgg_tanks["runes"]["primaryIds"][3], 8017);
+        assert_eq!(opgg_tanks["runes"]["statModIds"][2], 5013);
+
+        let mut opgg_squishy = json!({
+            "runes": {
+                "primary": ["Presence of Mind", "Legend: Bloodline", "Cut Down"],
+                "primaryIds": [8005, 8009, 9103, 8017],
+                "statModIds": [5005, 5008, 5001]
+            }
+        });
+        let notes2 = adapt_opgg_runes_for_comp(&mut opgg_squishy, 0, 1, true);
+        assert!(notes2.iter().any(|n| n.contains("Coup de Grace")));
+        assert!(notes2.iter().any(|n| n.contains("Flat HP")));
+        assert_eq!(opgg_squishy["runes"]["primary"][2], "Coup de Grace");
+        assert_eq!(opgg_squishy["runes"]["primaryIds"][3], 8014);
+        assert_eq!(opgg_squishy["runes"]["statModIds"][2], 5011);
     }
 }

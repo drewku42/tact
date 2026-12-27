@@ -328,7 +328,12 @@
             recommendations: scoreRecsForStyle(BASE_RECS, 'balanced'),
             opgg: {
               source: 'OP.GG',
-              runes: { primaryTree: 'Precision', secondaryTree: 'Inspiration', keystone: 'Press the Attack', primary: ['Presence of Mind', 'Legend: Bloodline', 'Cut Down'], secondary: ['Magical Footwear', 'Biscuit Delivery'] },
+              runes: {
+                primaryTree: 'Precision', secondaryTree: 'Inspiration', keystone: 'Press the Attack',
+                primary: ['Presence of Mind', 'Legend: Bloodline', 'Cut Down'],
+                secondary: ['Magical Footwear', 'Biscuit Delivery'],
+                adaptations: ['Cut Down (2+ tanks)', 'Tenacity shard (3+ CC)'],
+              },
               summonerSpells: ['Flash', 'Cleanse'],
               summonerSpellIds: [4, 1],
               coreBuilds: [
@@ -337,6 +342,7 @@
               ],
               skillOrder: 'Q > E > W',
             },
+            runeAdaptations: ['Cut Down (2+ tanks)', 'Tenacity shard (3+ CC)'],
             gamePlan: {
               early: 'Lucian + Nami spikes hard Lv 2–6 vs Smolder/Soraka — contest push, take short E-AA-Q-AA trades, and drop a 2:55 river ward for Amumu.',
               mid: 'Rotate mid after first bot tower (~14m), swap to Farsight, and force Dragon fights before Smolder hits 225 stacks.',

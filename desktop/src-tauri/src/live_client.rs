@@ -139,6 +139,73 @@ pub struct LiveItemPlan {
     pub boot_rec: LiveBootRec,
     pub options: Vec<LiveItemOption>,
     pub enemy_profile: LiveThreatProfile,
+    #[serde(default)]
+    pub player_state: String, // "snowball" | "even" | "behind"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_source: Option<String>, // e.g. "OP.GG" when champion-specific patch core is loaded
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LiveCoreBuildHint {
+    pub core_item_ids: Vec<i64>,
+    pub boot_item_id: Option<i64>,
+    pub source: String,
+}
+
+/// Extract champion-specific patch core item IDs and boots from an OP.GG matchup/champion summary.
+pub fn extract_core_hint_from_opgg(opgg: &Value, static_data: &StaticData) -> Option<LiveCoreBuildHint> {
+    let mut core_ids: Vec<i64> = Vec::new();
+    let push_id = |list: &mut Vec<i64>, id: i64| {
+        if id > 0 && !is_tier2_boot(id) && !is_trinket_or_consumable(id) && !list.contains(&id) {
+            list.push(id);
+        }
+    };
+
+    if let Some(builds) = opgg["coreBuilds"].as_array() {
+        for b in builds.iter().take(2) {
+            if let Some(ids) = b["itemIds"].as_array() {
+                for v in ids {
+                    if let Some(id) = v.as_i64() {
+                        push_id(&mut core_ids, id);
+                    }
+                }
+            }
+            if let Some(names) = b["items"].as_array() {
+                for n in names {
+                    if let Some(name) = n.as_str() {
+                        if let Some(id) = static_data.item_id_by_name(name) {
+                            push_id(&mut core_ids, id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let boot_item_id = opgg["boots"]["itemIds"]
+        .as_array()
+        .and_then(|arr| arr.iter().find_map(|v| v.as_i64().filter(|&id| is_tier2_boot(id))))
+        .or_else(|| {
+            opgg["boots"]["items"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter().find_map(|n| {
+                        n.as_str()
+                            .and_then(|s| static_data.item_id_by_name(s))
+                            .filter(|&id| is_tier2_boot(id))
+                    })
+                })
+        });
+
+    if core_ids.is_empty() && boot_item_id.is_none() {
+        return None;
+    }
+
+    Some(LiveCoreBuildHint {
+        core_item_ids: core_ids,
+        boot_item_id,
+        source: opgg["source"].as_str().unwrap_or("OP.GG").to_string(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +341,22 @@ struct ItemCatalogEntry {
     components: &'static [(i64, &'static str, i64)],
 }
 
+fn shorten_comp_name(name: &str) -> String {
+    match name {
+        "Executioner's Calling" => "Executioner's".to_string(),
+        "Cloak of Agility" => "Cloak".to_string(),
+        "Caulfield's Warhammer" => "Caulfield's".to_string(),
+        "Quicksilver Sash" => "QSS".to_string(),
+        "Vampiric Scepter" => "Vamp Scepter".to_string(),
+        "Needlessly Large Rod" => "Large Rod".to_string(),
+        "Seeker's Armguard" => "Seeker's".to_string(),
+        "Hextech Alternator" => "Alternator".to_string(),
+        "Negatron Cloak" => "Negatron".to_string(),
+        "Amplifying Tome" => "Amp Tome".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn build_option(
     entry: ItemCatalogEntry,
     tag: &str,
@@ -282,31 +365,54 @@ fn build_option(
     reason: String,
     my_item_ids: &[i64],
     current_gold: i64,
+    static_data: &StaticData,
 ) -> LiveItemOption {
+    let resolved_name = static_data.item_name(entry.id, entry.name);
+    let resolved_cost = static_data.item_cost(entry.id, entry.cost);
+    let dd_comps = static_data.item_components(entry.id);
+    let raw_comps: Vec<(i64, String, i64)> = if !dd_comps.is_empty() {
+        dd_comps
+            .into_iter()
+            .map(|(cid, cname, ccost)| (cid, shorten_comp_name(&cname), ccost))
+            .collect()
+    } else {
+        entry
+            .components
+            .iter()
+            .map(|&(cid, cname, ccost)| (cid, cname.to_string(), static_data.item_cost(cid, ccost)))
+            .collect()
+    };
+
+    // Consume owned inventory IDs 1-to-1 so duplicate components (e.g., 2x Needlessly Large Rod)
+    // are accurately subtracted rather than double-counted.
+    let mut inv_pool: Vec<i64> = my_item_ids.to_vec();
     let mut owned_value = 0i64;
-    let mut comps = Vec::with_capacity(entry.components.len());
-    for &(cid, cname, ccost) in entry.components {
-        let owned = my_item_ids.contains(&cid);
-        if owned {
+    let mut comps = Vec::with_capacity(raw_comps.len());
+    for (cid, cname, ccost) in raw_comps {
+        let owned = if let Some(pos) = inv_pool.iter().position(|&x| x == cid) {
+            inv_pool.remove(pos);
             owned_value += ccost;
-        }
+            true
+        } else {
+            false
+        };
         comps.push(LiveItemComponent {
             item_id: cid,
-            name: cname.to_string(),
+            name: cname,
             cost: ccost,
             owned,
             can_afford: !owned && current_gold >= ccost,
         });
     }
-    let remaining_price = (entry.cost - owned_value).max(0);
+    let remaining_price = (resolved_cost - owned_value).max(0);
     let gold_needed = (remaining_price - current_gold).max(0);
     LiveItemOption {
         item_id: entry.id,
-        name: entry.name.to_string(),
+        name: resolved_name,
         tag: tag.to_string(),
         priority: priority.to_string(),
         fit_score: fit_score.clamp(50, 99),
-        total_cost: entry.cost,
+        total_cost: resolved_cost,
         gold_needed,
         can_afford: gold_needed == 0,
         reason,
@@ -314,9 +420,7 @@ fn build_option(
     }
 }
 
-/// Phase 2 In-Game Itemization Engine:
-/// Computes a live gold- & kill-weighted Enemy Threat Profile, comp-reactive Tier-2 Boot advisor,
-/// and Top-3 Ranked Next-Item Options with exact component-subtracted gold math.
+/// Phase 2 In-Game Itemization Engine (default context wrapper for tests & offline fallback).
 pub fn compute_live_item_plan(
     game_time: f64,
     my_champ: &str,
@@ -325,8 +429,52 @@ pub fn compute_live_item_plan(
     my_item_ids: &[i64],
     enemies: &[LivePlayerGold],
 ) -> LiveItemPlan {
+    compute_live_item_plan_with_context(
+        game_time,
+        my_champ,
+        my_role,
+        current_gold,
+        my_item_ids,
+        enemies,
+        &StaticData::default(),
+        None,
+        None,
+        0,
+        0,
+        0,
+    )
+}
+
+/// Phase 2.5 Full Adaptive Itemization Engine:
+/// Combines live Data Dragon `item.json` recipes & prices, live OP.GG champion-specific patch core builds,
+/// live gold/kill-weighted enemy threat profile, and snowball vs. behind scoring.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_live_item_plan_with_context(
+    game_time: f64,
+    my_champ: &str,
+    my_role: &str,
+    current_gold: i64,
+    my_item_ids: &[i64],
+    enemies: &[LivePlayerGold],
+    static_data: &StaticData,
+    core_hint: Option<&LiveCoreBuildHint>,
+    lane_gold_diff: Option<i64>,
+    shutdown_gold: i64,
+    kills: i64,
+    deaths: i64,
+) -> LiveItemPlan {
     let my_t = traits_of(my_champ);
     let is_adc = my_role == "adc";
+    let player_state = if shutdown_gold >= 450
+        || lane_gold_diff.unwrap_or(0) >= 900
+        || kills >= deaths + 4
+    {
+        "snowball"
+    } else if lane_gold_diff.unwrap_or(0) <= -700 || deaths >= kills + 3 {
+        "behind"
+    } else {
+        "even"
+    };
 
     let owns_anti_heal = has_any(my_item_ids, &[3123, 3033, 3916, 3165, 3076, 3075, 6609]);
     let owns_armor_pen = has_any(my_item_ids, &[3036, 3033, 3035, 3302, 6694, 3071]);
@@ -455,9 +603,11 @@ pub fn compute_live_item_plan(
     };
     let ap_pct = 100 - ad_pct;
 
-    // 2. Live Tier-2 Boot Advisor
-    let (boot_id, boot_name, boot_cost, boot_reason) = if (ad_pct >= 68 || fed_ad_diver.is_some())
-        && (enemy_ad_cnt >= 3 || fed_ad_diver.is_some())
+    // 2. Live Tier-2 Boot Advisor (defensive override when behind or enemy heavily skewed; else OP.GG champion boot or archetype default)
+    let ad_boot_thresh = if player_state == "behind" { 60 } else { 68 };
+    let ap_boot_thresh = if player_state == "behind" { 58 } else { 62 };
+    let (boot_id, boot_name_fb, boot_cost_fb, boot_reason) = if (ad_pct >= ad_boot_thresh || fed_ad_diver.is_some())
+        && (enemy_ad_cnt >= 3 || fed_ad_diver.is_some() || player_state == "behind")
         && !matches!(my_t.archetype, BuildArchetype::ApCarry)
     {
         (
@@ -466,16 +616,34 @@ pub fn compute_live_item_plan(
             1200,
             if let Some(d) = fed_ad_diver {
                 format!("{} ({}/{}) AD dive + {}% AD threat", d.champion, d.kills, d.deaths, ad_pct)
+            } else if player_state == "behind" {
+                format!("Playing from behind vs {ad_pct}% AD — Steelcaps stabilize skirmishes")
             } else {
                 format!("{ad_pct}% live AD danger — high auto-attack mitigation")
             },
         )
-    } else if (ap_pct >= 62 || (enemy_hard_cc >= 3 && enemy_ap_cnt >= 2)) && !is_adc {
+    } else if (ap_pct >= ap_boot_thresh || (enemy_hard_cc >= 3 && enemy_ap_cnt >= 2)) && !is_adc {
         (
             3111,
             "Mercury's Treads",
             1250,
             format!("{ap_pct}% AP threat + {enemy_hard_cc} hard CC — Tenacity + MR"),
+        )
+    } else if let Some(hint_boot) = core_hint.and_then(|h| h.boot_item_id) {
+        let fb = match hint_boot {
+            3006 => ("Berserker's Greaves", 1100),
+            3047 => ("Plated Steelcaps", 1200),
+            3111 => ("Mercury's Treads", 1250),
+            3020 => ("Sorcerer's Shoes", 1100),
+            3158 => ("Ionian Boots of Lucidity", 900),
+            3009 => ("Boots of Swiftness", 1000),
+            _ => ("Tier 2 Boots", 1100),
+        };
+        (
+            hint_boot,
+            fb.0,
+            fb.1,
+            format!("OP.GG top-performing boot on {my_champ} this patch"),
         )
     } else {
         match my_t.archetype {
@@ -505,15 +673,18 @@ pub fn compute_live_item_plan(
             ),
         }
     };
+    let boot_name = static_data.item_name(boot_id, boot_name_fb);
+    let boot_cost = static_data.item_cost(boot_id, boot_cost_fb);
+    let t1_boot_cost = static_data.item_cost(1001, 300);
     let boot_rem = if owns_t2_boots {
         0
     } else {
-        (boot_cost - if owns_t1_boots { 300 } else { 0 }).max(0)
+        (boot_cost - if owns_t1_boots { t1_boot_cost } else { 0 }).max(0)
     };
     let boot_needed = (boot_rem - current_gold).max(0);
     let boot_rec = LiveBootRec {
         item_id: boot_id,
-        name: boot_name.to_string(),
+        name: boot_name,
         cost: boot_cost,
         gold_needed: boot_needed,
         can_afford: !owns_t2_boots && boot_needed == 0,
@@ -554,6 +725,7 @@ pub fn compute_live_item_plan(
                 ),
                 my_item_ids,
                 current_gold,
+                static_data,
             ),
         );
     } else if armor_items >= 2 && !owns_armor_pen && my_t.dmg != DamageType::Ap {
@@ -596,6 +768,7 @@ pub fn compute_live_item_plan(
                 format!("{who} — % armor pen melts frontline before 4th item."),
                 my_item_ids,
                 current_gold,
+                static_data,
             ),
         );
     } else if let Some(healer) = fed_healer {
@@ -643,6 +816,7 @@ pub fn compute_live_item_plan(
                     ),
                     my_item_ids,
                     current_gold,
+                    static_data,
                 ),
             );
         }
@@ -664,6 +838,7 @@ pub fn compute_live_item_plan(
                 format!("{mr_items} enemy MR items live — 40% magic pen unlocks burst."),
                 my_item_ids,
                 current_gold,
+                static_data,
             ),
         );
     }
@@ -703,6 +878,7 @@ pub fn compute_live_item_plan(
                     ),
                     my_item_ids,
                     current_gold,
+                    static_data,
                 ),
             );
         }
@@ -749,6 +925,7 @@ pub fn compute_live_item_plan(
                     ),
                     my_item_ids,
                     current_gold,
+                    static_data,
                 ),
             );
         }
@@ -775,6 +952,7 @@ pub fn compute_live_item_plan(
                     format!("{} lockdown can end Baron fights — grab 1300g QSS.", cc.champion),
                     my_item_ids,
                     current_gold,
+                    static_data,
                 ),
             );
         }
@@ -796,6 +974,7 @@ pub fn compute_live_item_plan(
                 format!("{enemy_shields} enemy shield sources — cheap 2500g shield shred."),
                 my_item_ids,
                 current_gold,
+                static_data,
             ),
         );
     }
@@ -1003,20 +1182,79 @@ pub fn compute_live_item_plan(
         ],
     };
 
+    // Champion-specific OP.GG patch core builds take priority over generic archetype defaults
+    let core_source = core_hint
+        .filter(|h| !h.core_item_ids.is_empty())
+        .map(|h| h.source.clone());
+    if let Some(hint) = core_hint {
+        for (idx, &cid) in hint.core_item_ids.iter().enumerate() {
+            let base_score = 92 - (idx as i64 * 3);
+            let slot_lbl = match idx {
+                0 => "1st",
+                1 => "2nd",
+                2 => "3rd",
+                _ => "core",
+            };
+            push_unique(
+                &mut options,
+                build_option(
+                    ItemCatalogEntry {
+                        id: cid,
+                        name: "Core Item",
+                        cost: 3000,
+                        components: &[],
+                    },
+                    if idx == 0 { "OP.GG CORE" } else { "CORE NEXT" },
+                    "core",
+                    base_score,
+                    format!("Highest-winrate {slot_lbl} patch core item on {my_champ} ({}).", hint.source),
+                    my_item_ids,
+                    current_gold,
+                    static_data,
+                ),
+            );
+        }
+    }
+
     for (idx, (entry, reason)) in core_pool.into_iter().enumerate() {
-        let base_score = 90 - (idx as i64 * 3);
+        let base_score = if core_source.is_some() {
+            80 - (idx as i64 * 3)
+        } else {
+            90 - (idx as i64 * 3)
+        };
         push_unique(
             &mut options,
             build_option(
                 entry,
-                if idx == 0 { "CORE SPIKE" } else { "CORE NEXT" },
+                if idx == 0 && core_source.is_none() { "CORE SPIKE" } else { "CORE NEXT" },
                 "core",
                 base_score,
                 reason.to_string(),
                 my_item_ids,
                 current_gold,
+                static_data,
             ),
         );
+    }
+
+    // Ahead vs. Behind adaptive scoring adjustments
+    for opt in &mut options {
+        if player_state == "snowball" {
+            if shutdown_gold >= 600 && matches!(opt.item_id, 3026 | 3157 | 3072 | 6333) {
+                opt.fit_score = (opt.fit_score + 5).min(99);
+                if !opt.reason.contains("shutdown") && !opt.reason.contains("bounty") {
+                    opt.reason = format!("{} Protects your {}g bounty.", opt.reason, shutdown_gold);
+                }
+            } else if matches!(opt.item_id, 3031 | 3089 | 4645) {
+                opt.fit_score = (opt.fit_score + 3).min(99);
+            }
+        } else if player_state == "behind" {
+            if matches!(opt.item_id, 3026 | 3156 | 3091 | 3071 | 3033 | 3036 | 3157 | 3102 | 2504) {
+                opt.fit_score = (opt.fit_score + 4).min(99);
+            } else if opt.total_cost >= 3400 && matches!(opt.item_id, 3031 | 3089 | 3072) {
+                opt.fit_score = (opt.fit_score - 4).max(50);
+            }
+        }
     }
 
     options.sort_by(|a, b| b.fit_score.cmp(&a.fit_score).then_with(|| a.gold_needed.cmp(&b.gold_needed)));
@@ -1040,6 +1278,8 @@ pub fn compute_live_item_plan(
             mr_items,
             fed_threats,
         },
+        player_state: player_state.to_string(),
+        core_source,
     }
 }
 
@@ -1238,6 +1478,7 @@ fn compute_live_next_buy(
 pub async fn poll_live_game(
     static_data: &StaticData,
     active_focuses: &[Focus],
+    core_hint: Option<&LiveCoreBuildHint>,
 ) -> Option<LiveHudSnapshot> {
     let client = live_http_client().ok()?;
     let resp = client
@@ -1249,13 +1490,22 @@ pub async fn poll_live_game(
         return None;
     }
     let data: Value = resp.json().await.ok()?;
-    parse_live_payload(&data, static_data, active_focuses)
+    parse_live_payload_with_hint(&data, static_data, active_focuses, core_hint)
 }
 
 pub fn parse_live_payload(
     data: &Value,
     static_data: &StaticData,
     active_focuses: &[Focus],
+) -> Option<LiveHudSnapshot> {
+    parse_live_payload_with_hint(data, static_data, active_focuses, None)
+}
+
+pub fn parse_live_payload_with_hint(
+    data: &Value,
+    static_data: &StaticData,
+    active_focuses: &[Focus],
+    core_hint: Option<&LiveCoreBuildHint>,
 ) -> Option<LiveHudSnapshot> {
     let game_time = data["gameData"]["gameTime"].as_f64().unwrap_or(0.0);
     let game_mode = data["gameData"]["gameMode"]
@@ -1635,13 +1885,19 @@ pub fn parse_live_payload(
         &my_item_ids,
         &enemies,
     );
-    let item_plan = Some(compute_live_item_plan(
+    let item_plan = Some(compute_live_item_plan_with_context(
         game_time,
         &my_champ,
         &my_role,
         current_gold,
         &my_item_ids,
         &enemies,
+        static_data,
+        core_hint,
+        lane_gold_diff,
+        shutdown_gold,
+        kills,
+        deaths,
     ));
 
     let nudges = build_earpiece_nudges(
@@ -2290,5 +2546,130 @@ mod tests {
         assert!(snap.is_dead);
         assert!((snap.respawn_timer - 27.4).abs() < 0.1);
         assert!(snap.item_plan.is_some());
+    }
+
+    #[test]
+    fn uses_live_opgg_core_and_ddragon_recipes_for_jinx() {
+        let mut sd = StaticData::default();
+        sd.items.insert("3032".into(), "Yun Tal Wildarrows".into());
+        sd.item_gold.insert("3032".into(), 3000);
+        sd.item_from.insert("3032".into(), vec![1038, 3144]);
+        sd.items.insert("3085".into(), "Runaan's Hurricane".into());
+        sd.item_gold.insert("3085".into(), 2650);
+        sd.item_from.insert("3085".into(), vec![3086, 3144]);
+        sd.items.insert("1038".into(), "B.F. Sword".into());
+        sd.item_gold.insert("1038".into(), 1300);
+        sd.items.insert("3144".into(), "Scout's Slingshot".into());
+        sd.item_gold.insert("3144".into(), 600);
+        sd.items.insert("3086".into(), "Zeal".into());
+        sd.item_gold.insert("3086".into(), 1200);
+        sd.items.insert("3006".into(), "Berserker's Greaves".into());
+        sd.item_gold.insert("3006".into(), 1100);
+
+        let opgg_summary = json!({
+            "source": "OP.GG",
+            "coreBuilds": [{ "itemIds": [3032, 3085, 3031], "items": ["Yun Tal Wildarrows", "Runaan's Hurricane", "Infinity Edge"] }],
+            "boots": { "itemIds": [3006], "items": ["Berserker's Greaves"] }
+        });
+        let hint = extract_core_hint_from_opgg(&opgg_summary, &sd).expect("should extract OP.GG core");
+        // Player owns B.F. Sword (1038, 1300g) with 1100g in bag -> Yun Tal (3000 - 1300 - 1100 = 600g needed!)
+        let plan = compute_live_item_plan_with_context(
+            600.0,
+            "Jinx",
+            "adc",
+            1100,
+            &[1038],
+            &[],
+            &sd,
+            Some(&hint),
+            Some(200),
+            0,
+            1,
+            0,
+        );
+        assert_eq!(plan.core_source.as_deref(), Some("OP.GG"));
+        assert_eq!(plan.options[0].item_id, 3032);
+        assert_eq!(plan.options[0].name, "Yun Tal Wildarrows");
+        assert_eq!(plan.options[0].tag, "OP.GG CORE");
+        assert_eq!(plan.options[0].gold_needed, 600);
+        assert!(plan.options[0].components.iter().any(|c| c.item_id == 1038 && c.owned));
+        assert!(plan.options[0].components.iter().any(|c| c.item_id == 3144 && !c.owned && c.can_afford));
+        assert_eq!(plan.options[1].item_id, 3085);
+        assert_eq!(plan.options[1].name, "Runaan's Hurricane");
+    }
+
+    #[test]
+    fn adapts_scoring_for_snowball_vs_behind_states() {
+        let enemies = vec![
+            LivePlayerGold {
+                champion: "Darius".into(),
+                position: "top".into(),
+                is_me: false,
+                item_gold: 5000,
+                kills: 2,
+                deaths: 1,
+                assists: 1,
+                cs: 130,
+                item_ids: vec![3078],
+            },
+            LivePlayerGold {
+                champion: "Jinx".into(),
+                position: "adc".into(),
+                is_me: false,
+                item_gold: 4800,
+                kills: 2,
+                deaths: 1,
+                assists: 2,
+                cs: 135,
+                item_ids: vec![3031],
+            },
+            LivePlayerGold {
+                champion: "Lux".into(),
+                position: "support".into(),
+                is_me: false,
+                item_gold: 3600,
+                kills: 1,
+                deaths: 1,
+                assists: 4,
+                cs: 20,
+                item_ids: vec![6655],
+            },
+        ];
+        // Snowballing with 700g shutdown -> player_state = "snowball", GA gets bounty protection boost
+        let snow = compute_live_item_plan_with_context(
+            1000.0,
+            "Lucian",
+            "adc",
+            1500,
+            &[3508, 6675, 1001],
+            &enemies,
+            &StaticData::default(),
+            None,
+            Some(1200),
+            700,
+            6,
+            0,
+        );
+        assert_eq!(snow.player_state, "snowball");
+        let ga_snow = snow.options.iter().find(|o| o.item_id == 3026).expect("GA should be in top 3 when snowballing");
+        assert!(ga_snow.reason.contains("700g") || ga_snow.reason.contains("shutdown"));
+
+        // Behind (-1000g lane diff, 0/4) -> player_state = "behind", triggers Plated Steelcaps at 60%+ AD
+        let behind = compute_live_item_plan_with_context(
+            1000.0,
+            "Lucian",
+            "adc",
+            1000,
+            &[3508, 6675, 1001],
+            &enemies,
+            &StaticData::default(),
+            None,
+            Some(-1000),
+            0,
+            0,
+            4,
+        );
+        assert_eq!(behind.player_state, "behind");
+        assert_eq!(behind.boot_rec.item_id, 3047); // Plated Steelcaps defensive boot
     }
 }

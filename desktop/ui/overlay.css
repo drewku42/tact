@@ -508,6 +508,23 @@ html, body {
   border: 1px solid rgba(44, 230, 194, 0.45);
   color: #4ff0d0;
 }
+.shop-state {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.shop-state.snowball {
+  background: rgba(54, 232, 120, 0.18);
+  border: 1px solid rgba(54, 232, 120, 0.5);
+  color: #74f5a3;
+}
+.shop-state.behind {
+  background: rgba(245, 188, 51, 0.18);
+  border: 1px solid rgba(245, 188, 51, 0.5);
+  color: #ffd46e;
+}
 
 .shop-danger {
   display: inline-flex;

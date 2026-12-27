@@ -253,13 +253,20 @@ export function buildShopDrawer(snap, { shopOpen = false } = {}) {
       : `<span class="shop-vis warn">Swap Blue Trinket</span>`
     : '';
 
+  const statePill = plan.playerState === 'snowball'
+    ? '<span class="shop-state snowball" title="Snowballing — prioritizing bounty protection & high-DPS capstones">SNOWBALL</span>'
+    : plan.playerState === 'behind'
+      ? '<span class="shop-state behind" title="Playing from behind — favoring defensive boots & cost-efficient pivots">BEHIND</span>'
+      : '';
+
   return `
     <div class="shop-panel">
       <div class="shop-head">
         <div class="shop-head-left">
           <span class="mark">▲</span>
           <strong>LIVE ITEMIZATION</strong>
-          <span class="shop-gold">${goldFmt} in bag</span>
+          <span class="shop-gold">${goldFmt}</span>
+          ${statePill}
           ${modePill}
         </div>
         <div class="shop-danger">

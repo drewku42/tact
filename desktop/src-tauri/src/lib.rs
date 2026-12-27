@@ -1122,6 +1122,7 @@ async fn stop_chat(state: State<'_, AppState>) -> Result<(), String> {
 fn spawn_background_watchers(
     app: AppHandle,
     riot: RiotClient,
+    opgg: OpggClient,
     lcu_state: Arc<Mutex<LcuStatus>>,
     overlay_ct: Arc<Mutex<bool>>,
     overlay_shop: Arc<Mutex<bool>>,
@@ -1211,6 +1212,8 @@ fn spawn_background_watchers(
     tauri::async_runtime::spawn(async move {
         let mut was_live = false;
         let mut last_expanded = false;
+        let mut cached_opgg_key: Option<String> = None;
+        let mut cached_core_hint: Option<live_client::LiveCoreBuildHint> = None;
         loop {
             let is_mock = *overlay_mock.lock().await;
             if !is_mock {
@@ -1221,8 +1224,33 @@ fn spawn_background_watchers(
                     vec![]
                 };
                 let static_data = riot.static_data().await;
-                match live_client::poll_live_game(&static_data, &focuses).await {
+                match live_client::poll_live_game(&static_data, &focuses, cached_core_hint.as_ref()).await {
                     Some(snap) => {
+                        // Fetch champion-specific OP.GG patch core build once per match (cached until game ends)
+                        let opp_key = snap.lane_opponent.as_deref().unwrap_or("");
+                        let match_key = format!("{}|{}|{}", snap.champion, snap.role, opp_key);
+                        if cached_opgg_key.as_deref() != Some(match_key.as_str()) && !snap.champion.is_empty() {
+                            cached_opgg_key = Some(match_key);
+                            let opgg_pos = match snap.role.as_str() {
+                                "top" => "TOP",
+                                "jungle" => "JUNGLE",
+                                "mid" => "MID",
+                                "support" => "SUPPORT",
+                                _ => "ADC",
+                            };
+                            let fetched = if !opp_key.is_empty() {
+                                opgg.matchup(&snap.champion, opp_key, opgg_pos).await.ok()
+                            } else {
+                                None
+                            };
+                            let opgg_val = match fetched {
+                                Some(v) => Some(v),
+                                None => opgg.champion_build(&snap.champion, opgg_pos, "PLATINUM_PLUS").await.ok(),
+                            };
+                            cached_core_hint = opgg_val
+                                .as_ref()
+                                .and_then(|v| live_client::extract_core_hint_from_opgg(v, &static_data));
+                        }
                         let shop_open = *overlay_shop.lock().await;
                         let expanded = shop_open || snap.is_dead;
                         if expanded != last_expanded {
@@ -1241,6 +1269,8 @@ fn spawn_background_watchers(
                         if was_live {
                             *latest_hud.lock().await = None;
                             *overlay_shop.lock().await = false;
+                            cached_opgg_key = None;
+                            cached_core_hint = None;
                             if last_expanded {
                                 sync_overlay_window_height(&app, false);
                                 last_expanded = false;
@@ -1392,6 +1422,7 @@ fn register_overlay_shortcuts(
 pub fn run() {
     let state = AppState::default();
     let watcher_riot = state.riot.clone();
+    let watcher_opgg = state.opgg.clone();
     let watcher_lcu = state.lcu.clone();
     let watcher_ct = state.overlay_click_through.clone();
     let watcher_shop = state.overlay_shop_open.clone();
@@ -1477,6 +1508,7 @@ pub fn run() {
             spawn_background_watchers(
                 app.handle().clone(),
                 watcher_riot,
+                watcher_opgg,
                 watcher_lcu,
                 watcher_ct,
                 watcher_shop,

@@ -58,6 +58,8 @@ pub struct StaticData {
     #[serde(default)]
     pub item_gold: HashMap<String, i64>,
     #[serde(default)]
+    pub item_from: HashMap<String, Vec<i64>>,
+    #[serde(default)]
     pub champions: HashMap<String, String>,
     #[serde(default)]
     pub champion_names: HashMap<String, String>,
@@ -71,6 +73,61 @@ pub struct StaticData {
     pub spell_ids: HashMap<String, i64>,
     #[serde(default)]
     pub icons: StaticIcons,
+}
+
+impl StaticData {
+    pub fn item_cost(&self, id: i64, fallback: i64) -> i64 {
+        self.item_gold
+            .get(&id.to_string())
+            .copied()
+            .filter(|&g| g > 0)
+            .unwrap_or(fallback)
+    }
+
+    pub fn item_name(&self, id: i64, fallback: &str) -> String {
+        self.items
+            .get(&id.to_string())
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    pub fn item_id_by_name(&self, name: &str) -> Option<i64> {
+        let target = name.trim().to_lowercase();
+        if target.is_empty() {
+            return None;
+        }
+        if let Some(id_str) = self
+            .icons
+            .item
+            .iter()
+            .find(|(k, _)| k.to_lowercase() == target)
+            .map(|(_, v)| v)
+        {
+            if let Ok(id) = id_str.parse::<i64>() {
+                return Some(id);
+            }
+        }
+        self.items
+            .iter()
+            .find(|(_, v)| v.to_lowercase() == target)
+            .and_then(|(k, _)| k.parse::<i64>().ok())
+    }
+
+    /// Returns direct recipe components `(item_id, name, total_cost)` from live Data Dragon `item.json`.
+    pub fn item_components(&self, id: i64) -> Vec<(i64, String, i64)> {
+        let Some(from_ids) = self.item_from.get(&id.to_string()) else {
+            return Vec::new();
+        };
+        from_ids
+            .iter()
+            .filter_map(|&cid| {
+                let name = self.items.get(&cid.to_string())?.clone();
+                let cost = self.item_gold.get(&cid.to_string()).copied().unwrap_or(0);
+                Some((cid, name, cost))
+            })
+            .collect()
+    }
 }
 
 struct RateLimiter {
@@ -555,7 +612,7 @@ impl RiotClient {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let cached = self.read_cache::<StaticData>("static", "ddragon-v5");
+        let cached = self.read_cache::<StaticData>("static", "ddragon-v6");
         if let Some(ref c) = cached {
             if now_ms.saturating_sub(c.fetched_at) < 3 * 24 * 3600 * 1000 && c.version.is_some() {
                 let mut memo = self.static_memo.lock().await;
@@ -566,7 +623,7 @@ impl RiotClient {
 
         match self.fetch_ddragon(now_ms).await {
             Ok(data) => {
-                self.write_cache("static", "ddragon-v5", &data);
+                self.write_cache("static", "ddragon-v6", &data);
                 let mut memo = self.static_memo.lock().await;
                 *memo = Some(data.clone());
                 data
@@ -667,6 +724,19 @@ impl RiotClient {
                     data.items.insert(id.clone(), name.to_string());
                     if let Some(total) = item["gold"]["total"].as_i64() {
                         data.item_gold.insert(id.clone(), total);
+                    }
+                    if let Some(from_arr) = item["from"].as_array() {
+                        let comp_ids: Vec<i64> = from_arr
+                            .iter()
+                            .filter_map(|v| {
+                                v.as_str()
+                                    .and_then(|s| s.parse::<i64>().ok())
+                                    .or_else(|| v.as_i64())
+                            })
+                            .collect();
+                        if !comp_ids.is_empty() {
+                            data.item_from.insert(id.clone(), comp_ids);
+                        }
                     }
                     let is_sr = item["maps"]["11"].as_bool().unwrap_or(false);
                     if !data.icons.item.contains_key(name) || is_sr {

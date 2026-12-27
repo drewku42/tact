@@ -210,6 +210,7 @@ pub fn summarize_matchup(raw: &Value, opponent_name: &str) -> Value {
     let map_build = |x: &Value| {
         json!({
             "items": x["ids_names"],
+            "itemIds": x["ids"],
             "games": x["play"],
             "winRate": rate(x),
             "pickRate": (x["pick_rate"].as_f64().unwrap_or(0.0) * 100.0).round() as i64,

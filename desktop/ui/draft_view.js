@@ -423,6 +423,11 @@ export function renderDraftBoard(container, {
                       </div>
                     ` : ''}
                     ${opgg.skillOrder ? `<div class="db-skill-row"><span>Skill order</span><code>${esc(opgg.skillOrder.slice(0, 15))}</code></div>` : ''}
+                    ${((analysis?.runeAdaptations || runes?.adaptations || []).length) ? `
+                      <div class="db-rune-adapt" title="Auto-adapted for enemy team composition (included in 1-click Runes import)">
+                        <span>✦ Adapted:</span> ${esc((analysis?.runeAdaptations || runes?.adaptations || []).join(' · '))}
+                      </div>
+                    ` : ''}
                   </div>
                   <div class="db-import-actions triple">
                     <button type="button" id="db-import-runes" class="db-btn-primary" ${runes ? '' : 'disabled'}>Runes</button>
