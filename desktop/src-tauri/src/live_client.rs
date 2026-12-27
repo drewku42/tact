@@ -79,6 +79,70 @@ pub struct LiveTempo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LiveItemComponent {
+    pub item_id: i64,
+    pub name: String,
+    pub cost: i64,
+    pub owned: bool,
+    pub can_afford: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveItemOption {
+    pub item_id: i64,
+    pub name: String,
+    pub tag: String,      // "LIVE PIVOT" | "CORE SPIKE" | "ANTI-HEAL" | "ARMOR PEN" | "ANTI-DIVE" | "MAGIC RESIST" | "CC SURVIVAL"
+    pub priority: String, // "high" | "medium" | "core"
+    pub fit_score: i64,   // 0..=100
+    pub total_cost: i64,
+    pub gold_needed: i64, // remaining gold after owned components and current_gold
+    pub can_afford: bool,
+    pub reason: String,
+    pub components: Vec<LiveItemComponent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveBootRec {
+    pub item_id: i64,
+    pub name: String,
+    pub cost: i64,
+    pub gold_needed: i64,
+    pub can_afford: bool,
+    pub owned: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveFedThreat {
+    pub champion: String,
+    pub kda: String,
+    pub tag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveThreatProfile {
+    pub ad_pct: i64,
+    pub ap_pct: i64,
+    pub armor_items: usize,
+    pub mr_items: usize,
+    pub fed_threats: Vec<LiveFedThreat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveItemPlan {
+    pub my_items: Vec<i64>,
+    pub boot_rec: LiveBootRec,
+    pub options: Vec<LiveItemOption>,
+    pub enemy_profile: LiveThreatProfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveHudSnapshot {
     pub active: bool,
     pub is_mock: bool,
@@ -91,6 +155,10 @@ pub struct LiveHudSnapshot {
     pub role: String,
     pub level: i64,
     pub current_gold: i64,
+    #[serde(default)]
+    pub is_dead: bool,
+    #[serde(default)]
+    pub respawn_timer: f64,
     pub kills: i64,
     pub deaths: i64,
     pub assists: i64,
@@ -119,6 +187,8 @@ pub struct LiveHudSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub man_advantage: Option<String>,
     pub next_buy: Option<LiveNextBuy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_plan: Option<LiveItemPlan>,
     pub focuses: Vec<LiveFocusTrack>,
     pub nudges: Vec<EarpieceNudge>,
     pub allies: Vec<LivePlayerGold>,
@@ -165,8 +235,812 @@ fn is_armor_item(id: i64) -> bool {
     )
 }
 
+fn is_mr_item(id: i64) -> bool {
+    matches!(
+        id,
+        3111 | // Mercury's Treads
+        3155 | // Hexdrinker
+        3156 | // Maw of Malmortius
+        3091 | // Wit's End
+        3102 | // Banshee's Veil
+        2504 | // Kaenic Rookern
+        4401 | // Force of Nature
+        3065 | // Spirit Visage
+        6665 | // Jak'Sho
+        3302 | // Terminus
+        3139 | // Mercurial Scimitar
+        3140 | // Quicksilver Sash
+        3211 | // Spectre's Cowl
+        1057   // Negatron Cloak
+    )
+}
+
+fn is_tier2_boot(id: i64) -> bool {
+    matches!(id, 3006 | 3047 | 3111 | 3020 | 3158 | 3009 | 3010 | 3013)
+}
+
+fn is_trinket_or_consumable(id: i64) -> bool {
+    matches!(id, 2003 | 2031 | 2055 | 2138 | 2139 | 2140 | 3340 | 3363 | 3364)
+}
+
 fn has_any(ids: &[i64], targets: &[i64]) -> bool {
     ids.iter().any(|id| targets.contains(id))
+}
+
+struct ItemCatalogEntry {
+    id: i64,
+    name: &'static str,
+    cost: i64,
+    components: &'static [(i64, &'static str, i64)],
+}
+
+fn build_option(
+    entry: ItemCatalogEntry,
+    tag: &str,
+    priority: &str,
+    fit_score: i64,
+    reason: String,
+    my_item_ids: &[i64],
+    current_gold: i64,
+) -> LiveItemOption {
+    let mut owned_value = 0i64;
+    let mut comps = Vec::with_capacity(entry.components.len());
+    for &(cid, cname, ccost) in entry.components {
+        let owned = my_item_ids.contains(&cid);
+        if owned {
+            owned_value += ccost;
+        }
+        comps.push(LiveItemComponent {
+            item_id: cid,
+            name: cname.to_string(),
+            cost: ccost,
+            owned,
+            can_afford: !owned && current_gold >= ccost,
+        });
+    }
+    let remaining_price = (entry.cost - owned_value).max(0);
+    let gold_needed = (remaining_price - current_gold).max(0);
+    LiveItemOption {
+        item_id: entry.id,
+        name: entry.name.to_string(),
+        tag: tag.to_string(),
+        priority: priority.to_string(),
+        fit_score: fit_score.clamp(50, 99),
+        total_cost: entry.cost,
+        gold_needed,
+        can_afford: gold_needed == 0,
+        reason,
+        components: comps,
+    }
+}
+
+/// Phase 2 In-Game Itemization Engine:
+/// Computes a live gold- & kill-weighted Enemy Threat Profile, comp-reactive Tier-2 Boot advisor,
+/// and Top-3 Ranked Next-Item Options with exact component-subtracted gold math.
+pub fn compute_live_item_plan(
+    game_time: f64,
+    my_champ: &str,
+    my_role: &str,
+    current_gold: i64,
+    my_item_ids: &[i64],
+    enemies: &[LivePlayerGold],
+) -> LiveItemPlan {
+    let my_t = traits_of(my_champ);
+    let is_adc = my_role == "adc";
+
+    let owns_anti_heal = has_any(my_item_ids, &[3123, 3033, 3916, 3165, 3076, 3075, 6609]);
+    let owns_armor_pen = has_any(my_item_ids, &[3036, 3033, 3035, 3302, 6694, 3071]);
+    let owns_mr_pen = has_any(my_item_ids, &[3135, 4630, 3137]);
+    let owns_mr = has_any(my_item_ids, &[3155, 3156, 3091, 3102, 3111, 2504, 4401, 3302]);
+    let owns_qss = has_any(my_item_ids, &[3140, 3139]);
+    let owns_anti_dive = has_any(my_item_ids, &[3026, 3157, 3072, 6333]);
+    let owns_t2_boots = my_item_ids.iter().any(|&id| is_tier2_boot(id));
+    let owns_t1_boots = my_item_ids.contains(&1001);
+
+    let avg_enemy_gold = if enemies.is_empty() {
+        0
+    } else {
+        enemies.iter().map(|e| e.item_gold).sum::<i64>() / (enemies.len() as i64)
+    };
+
+    // 1. Live enemy danger weights (weighted by real item gold + kills, not just champion count)
+    let mut ad_weight = 0.0_f64;
+    let mut ap_weight = 0.0_f64;
+    let mut armor_items = 0usize;
+    let mut mr_items = 0usize;
+    let mut enemy_ad_cnt = 0usize;
+    let mut enemy_ap_cnt = 0usize;
+    let mut enemy_hard_cc = 0usize;
+    let mut enemy_shields = 0usize;
+    let mut fed_healer: Option<&LivePlayerGold> = None;
+    let mut fed_ap: Option<&LivePlayerGold> = None;
+    let mut fed_ad_diver: Option<&LivePlayerGold> = None;
+    let mut armor_stacker: Option<&LivePlayerGold> = None;
+    let mut pick_cc_threat: Option<&LivePlayerGold> = None;
+    let mut fed_threats: Vec<LiveFedThreat> = Vec::new();
+
+    for e in enemies {
+        let t = traits_of(&e.champion);
+        let threat_w = 1.0 + (e.item_gold as f64 / 3200.0) + (e.kills as f64 * 0.35);
+        match t.dmg {
+            DamageType::Ad => {
+                ad_weight += threat_w;
+                enemy_ad_cnt += 1;
+            }
+            DamageType::Ap => {
+                ap_weight += threat_w;
+                enemy_ap_cnt += 1;
+            }
+            DamageType::Hybrid => {
+                ad_weight += threat_w * 0.55;
+                ap_weight += threat_w * 0.45;
+                enemy_ad_cnt += 1;
+                enemy_ap_cnt += 1;
+            }
+        }
+        if t.hard_cc {
+            enemy_hard_cc += 1;
+        }
+        if t.shielding {
+            enemy_shields += 1;
+        }
+
+        let is_fed = e.kills >= 4
+            || (e.kills >= 3 && e.deaths <= 2)
+            || (e.item_gold - avg_enemy_gold >= 1200 && game_time >= 600.0);
+        let armor_ct = e.item_ids.iter().filter(|&&id| is_armor_item(id)).count();
+        let mr_ct = e.item_ids.iter().filter(|&&id| is_mr_item(id)).count();
+        armor_items += armor_ct;
+        mr_items += mr_ct;
+
+        if armor_ct >= 2 && armor_stacker.is_none() {
+            armor_stacker = Some(e);
+            fed_threats.push(LiveFedThreat {
+                champion: e.champion.clone(),
+                kda: format!("{}/{}", e.kills, e.deaths),
+                tag: format!("{armor_ct} Armor"),
+            });
+        }
+        if t.healing && (is_fed || enemies.iter().filter(|x| traits_of(&x.champion).healing).count() >= 2) {
+            if fed_healer.map(|cur| e.kills > cur.kills).unwrap_or(true) {
+                fed_healer = Some(e);
+            }
+            if !fed_threats.iter().any(|ft| ft.champion == e.champion) {
+                fed_threats.push(LiveFedThreat {
+                    champion: e.champion.clone(),
+                    kda: format!("{}/{}", e.kills, e.deaths),
+                    tag: "Sustain".into(),
+                });
+            }
+        }
+        if t.dmg == DamageType::Ap && is_fed {
+            if fed_ap.map(|cur| e.kills > cur.kills).unwrap_or(true) {
+                fed_ap = Some(e);
+            }
+            if !fed_threats.iter().any(|ft| ft.champion == e.champion) {
+                fed_threats.push(LiveFedThreat {
+                    champion: e.champion.clone(),
+                    kda: format!("{}/{}", e.kills, e.deaths),
+                    tag: "Fed AP".into(),
+                });
+            }
+        }
+        if t.dive && t.dmg != DamageType::Ap && is_fed {
+            if fed_ad_diver.map(|cur| e.kills > cur.kills).unwrap_or(true) {
+                fed_ad_diver = Some(e);
+            }
+            if !fed_threats.iter().any(|ft| ft.champion == e.champion) {
+                fed_threats.push(LiveFedThreat {
+                    champion: e.champion.clone(),
+                    kda: format!("{}/{}", e.kills, e.deaths),
+                    tag: "AD Dive".into(),
+                });
+            }
+        }
+        if matches!(
+            norm_champ(&e.champion).as_str(),
+            "malzahar" | "lissandra" | "amumu" | "leona" | "ashe" | "morgana" | "twistedfate"
+        ) && pick_cc_threat.is_none()
+        {
+            pick_cc_threat = Some(e);
+        }
+    }
+    fed_threats.truncate(3);
+
+    let total_w = ad_weight + ap_weight;
+    let ad_pct = if total_w > 0.01 {
+        ((ad_weight / total_w) * 100.0).round() as i64
+    } else {
+        50
+    };
+    let ap_pct = 100 - ad_pct;
+
+    // 2. Live Tier-2 Boot Advisor
+    let (boot_id, boot_name, boot_cost, boot_reason) = if (ad_pct >= 68 || fed_ad_diver.is_some())
+        && (enemy_ad_cnt >= 3 || fed_ad_diver.is_some())
+        && !matches!(my_t.archetype, BuildArchetype::ApCarry)
+    {
+        (
+            3047,
+            "Plated Steelcaps",
+            1200,
+            if let Some(d) = fed_ad_diver {
+                format!("{} ({}/{}) AD dive + {}% AD threat", d.champion, d.kills, d.deaths, ad_pct)
+            } else {
+                format!("{ad_pct}% live AD danger — high auto-attack mitigation")
+            },
+        )
+    } else if (ap_pct >= 62 || (enemy_hard_cc >= 3 && enemy_ap_cnt >= 2)) && !is_adc {
+        (
+            3111,
+            "Mercury's Treads",
+            1250,
+            format!("{ap_pct}% AP threat + {enemy_hard_cc} hard CC — Tenacity + MR"),
+        )
+    } else {
+        match my_t.archetype {
+            BuildArchetype::CritAdc | BuildArchetype::OnHitAdc => (
+                3006,
+                "Berserker's Greaves",
+                1100,
+                "Default attack-speed DPS spike for smooth kiting".to_string(),
+            ),
+            BuildArchetype::ApCarry => (
+                3020,
+                "Sorcerer's Shoes",
+                1100,
+                "Flat magic pen spike for squishy skirmishes".to_string(),
+            ),
+            BuildArchetype::Enchanter => (
+                3158,
+                "Ionian Boots of Lucidity",
+                900,
+                "Cheap ability haste + summoner spell cooldown".to_string(),
+            ),
+            _ => (
+                3047,
+                "Plated Steelcaps",
+                1200,
+                "Reliable skirmish armor against physical trades".to_string(),
+            ),
+        }
+    };
+    let boot_rem = if owns_t2_boots {
+        0
+    } else {
+        (boot_cost - if owns_t1_boots { 300 } else { 0 }).max(0)
+    };
+    let boot_needed = (boot_rem - current_gold).max(0);
+    let boot_rec = LiveBootRec {
+        item_id: boot_id,
+        name: boot_name.to_string(),
+        cost: boot_cost,
+        gold_needed: boot_needed,
+        can_afford: !owns_t2_boots && boot_needed == 0,
+        owned: owns_t2_boots,
+        reason: boot_reason,
+    };
+
+    // 3. Build Top-3 Ranked Adaptive Item Options (never recommending an item already owned!)
+    let mut options: Vec<LiveItemOption> = Vec::new();
+    let push_unique = |list: &mut Vec<LiveItemOption>, opt: LiveItemOption| {
+        if !my_item_ids.contains(&opt.item_id) && !list.iter().any(|x| x.item_id == opt.item_id) {
+            list.push(opt);
+        }
+    };
+
+    // Situational / Reactive Live Pivots
+    if armor_items >= 2 && fed_healer.is_some() && !owns_armor_pen && my_t.dmg != DamageType::Ap {
+        let healer = fed_healer.unwrap();
+        push_unique(
+            &mut options,
+            build_option(
+                ItemCatalogEntry {
+                    id: 3033,
+                    name: "Mortal Reminder",
+                    cost: 3300,
+                    components: &[
+                        (3123, "Executioner's", 800),
+                        (3035, "Last Whisper", 1450),
+                        (1018, "Cloak", 600),
+                    ],
+                },
+                "LIVE PIVOT",
+                "high",
+                97,
+                format!(
+                    "{armor_items} armor items live + {} ({}/{}) sustain — solves both in 1 slot.",
+                    healer.champion, healer.kills, healer.deaths
+                ),
+                my_item_ids,
+                current_gold,
+            ),
+        );
+    } else if armor_items >= 2 && !owns_armor_pen && my_t.dmg != DamageType::Ap {
+        let who = armor_stacker
+            .map(|e| format!("{} stacking armor", e.champion))
+            .unwrap_or_else(|| format!("{armor_items} enemy armor items"));
+        let entry = match my_t.archetype {
+            BuildArchetype::OnHitAdc => ItemCatalogEntry {
+                id: 3302,
+                name: "Terminus",
+                cost: 3000,
+                components: &[(1043, "Recurve Bow", 700), (1038, "B.F. Sword", 1300)],
+            },
+            BuildArchetype::LethalityAd => ItemCatalogEntry {
+                id: 6694,
+                name: "Serylda's Grudge",
+                cost: 3000,
+                components: &[(3035, "Last Whisper", 1450), (3133, "Caulfield's", 1050)],
+            },
+            BuildArchetype::AdBruiser => ItemCatalogEntry {
+                id: 3071,
+                name: "Black Cleaver",
+                cost: 3000,
+                components: &[(3044, "Phage", 1100), (3067, "Kindlegem", 800), (1037, "Pickaxe", 875)],
+            },
+            _ => ItemCatalogEntry {
+                id: 3036,
+                name: "Lord Dominik's Regards",
+                cost: 3100,
+                components: &[(3035, "Last Whisper", 1450), (1018, "Cloak", 600)],
+            },
+        };
+        push_unique(
+            &mut options,
+            build_option(
+                entry,
+                "ARMOR PEN",
+                "high",
+                95,
+                format!("{who} — % armor pen melts frontline before 4th item."),
+                my_item_ids,
+                current_gold,
+            ),
+        );
+    } else if let Some(healer) = fed_healer {
+        if !owns_anti_heal && game_time >= 420.0 {
+            let entry = match my_t.archetype {
+                BuildArchetype::ApCarry | BuildArchetype::Enchanter => ItemCatalogEntry {
+                    id: 3165,
+                    name: "Morellonomicon",
+                    cost: 2850,
+                    components: &[(3916, "Oblivion Orb", 800), (1026, "Blasting Wand", 850)],
+                },
+                BuildArchetype::Tank => ItemCatalogEntry {
+                    id: 3075,
+                    name: "Thornmail",
+                    cost: 2450,
+                    components: &[(3076, "Bramble Vest", 800), (1011, "Giant's Belt", 900)],
+                },
+                BuildArchetype::AdBruiser => ItemCatalogEntry {
+                    id: 6609,
+                    name: "Chempunk Chainsword",
+                    cost: 3100,
+                    components: &[(3123, "Executioner's", 800), (3133, "Caulfield's", 1050)],
+                },
+                _ => ItemCatalogEntry {
+                    id: 3033,
+                    name: "Mortal Reminder",
+                    cost: 3300,
+                    components: &[
+                        (3123, "Executioner's", 800),
+                        (3035, "Last Whisper", 1450),
+                        (1018, "Cloak", 600),
+                    ],
+                },
+            };
+            push_unique(
+                &mut options,
+                build_option(
+                    entry,
+                    "ANTI-HEAL",
+                    "high",
+                    94,
+                    format!(
+                        "{} is {}/{} — sit on 800g Grievous component immediately.",
+                        healer.champion, healer.kills, healer.deaths
+                    ),
+                    my_item_ids,
+                    current_gold,
+                ),
+            );
+        }
+    }
+
+    if mr_items >= 2 && my_t.dmg == DamageType::Ap && !owns_mr_pen {
+        push_unique(
+            &mut options,
+            build_option(
+                ItemCatalogEntry {
+                    id: 3135,
+                    name: "Void Staff",
+                    cost: 3000,
+                    components: &[(4630, "Blighting Jewel", 1100), (1026, "Blasting Wand", 850)],
+                },
+                "MAGIC PEN",
+                "high",
+                94,
+                format!("{mr_items} enemy MR items live — 40% magic pen unlocks burst."),
+                my_item_ids,
+                current_gold,
+            ),
+        );
+    }
+
+    if let Some(diver) = fed_ad_diver {
+        if !owns_anti_dive && game_time >= 600.0 {
+            let entry = match my_t.archetype {
+                BuildArchetype::ApCarry | BuildArchetype::OnHitAdc => ItemCatalogEntry {
+                    id: 3157,
+                    name: "Zhonya's Hourglass",
+                    cost: 3250,
+                    components: &[(1058, "Large Rod", 1200), (2420, "Seeker's", 1600)],
+                },
+                BuildArchetype::AdBruiser => ItemCatalogEntry {
+                    id: 6333,
+                    name: "Death's Dance",
+                    cost: 3300,
+                    components: &[(3133, "Caulfield's", 1050), (1031, "Chain Vest", 800)],
+                },
+                _ => ItemCatalogEntry {
+                    id: 3026,
+                    name: "Guardian Angel",
+                    cost: 3200,
+                    components: &[(1038, "B.F. Sword", 1300), (1031, "Chain Vest", 800)],
+                },
+            };
+            push_unique(
+                &mut options,
+                build_option(
+                    entry,
+                    "ANTI-DIVE",
+                    "high",
+                    92,
+                    format!(
+                        "{} is {}/{} ({}g) — armor + stasis/revive protects your shutdown.",
+                        diver.champion, diver.kills, diver.deaths, diver.item_gold
+                    ),
+                    my_item_ids,
+                    current_gold,
+                ),
+            );
+        }
+    }
+
+    if let Some(ap) = fed_ap {
+        if !owns_mr && game_time >= 600.0 {
+            let entry = match my_t.archetype {
+                BuildArchetype::OnHitAdc => ItemCatalogEntry {
+                    id: 3091,
+                    name: "Wit's End",
+                    cost: 2800,
+                    components: &[(1043, "Recurve Bow", 700), (1057, "Negatron", 850)],
+                },
+                BuildArchetype::ApCarry => ItemCatalogEntry {
+                    id: 3102,
+                    name: "Banshee's Veil",
+                    cost: 3000,
+                    components: &[(1058, "Large Rod", 1200), (4632, "Verdant Barrier", 1600)],
+                },
+                BuildArchetype::Tank => ItemCatalogEntry {
+                    id: 2504,
+                    name: "Kaenic Rookern",
+                    cost: 2900,
+                    components: &[(3211, "Spectre's Cowl", 1250), (1057, "Negatron", 850)],
+                },
+                _ => ItemCatalogEntry {
+                    id: 3156,
+                    name: "Maw of Malmortius",
+                    cost: 3100,
+                    components: &[(3155, "Hexdrinker", 1300), (3133, "Caulfield's", 1050)],
+                },
+            };
+            push_unique(
+                &mut options,
+                build_option(
+                    entry,
+                    "MAGIC RESIST",
+                    "medium",
+                    89,
+                    format!(
+                        "{} is {}/{} — lifeline/MR component stops AP one-shots.",
+                        ap.champion, ap.kills, ap.deaths
+                    ),
+                    my_item_ids,
+                    current_gold,
+                ),
+            );
+        }
+    }
+
+    if let Some(cc) = pick_cc_threat {
+        if is_adc && !owns_qss && game_time >= 840.0 {
+            push_unique(
+                &mut options,
+                build_option(
+                    ItemCatalogEntry {
+                        id: 3139,
+                        name: "Mercurial Scimitar",
+                        cost: 3200,
+                        components: &[
+                            (3140, "QSS", 1300),
+                            (1037, "Pickaxe", 875),
+                            (1053, "Vamp Scepter", 900),
+                        ],
+                    },
+                    "CC SURVIVAL",
+                    "medium",
+                    86,
+                    format!("{} lockdown can end Baron fights — grab 1300g QSS.", cc.champion),
+                    my_item_ids,
+                    current_gold,
+                ),
+            );
+        }
+    }
+
+    if enemy_shields >= 2 && matches!(my_t.archetype, BuildArchetype::LethalityAd) {
+        push_unique(
+            &mut options,
+            build_option(
+                ItemCatalogEntry {
+                    id: 6695,
+                    name: "Serpent's Fang",
+                    cost: 2500,
+                    components: &[(3134, "Serrated Dirk", 1000), (1037, "Pickaxe", 875)],
+                },
+                "ANTI-SHIELD",
+                "medium",
+                87,
+                format!("{enemy_shields} enemy shield sources — cheap 2500g shield shred."),
+                my_item_ids,
+                current_gold,
+            ),
+        );
+    }
+
+    // Archetype Core Progression Pool (always fills up to 3 unowned choices)
+    let core_pool: Vec<(ItemCatalogEntry, &str)> = match my_t.archetype {
+        BuildArchetype::OnHitAdc => vec![
+            (
+                ItemCatalogEntry {
+                    id: 6672,
+                    name: "Kraken Slayer",
+                    cost: 3000,
+                    components: &[(1037, "Pickaxe", 875), (3051, "Hearthbound Axe", 1200)],
+                },
+                "1st-item skirmish DPS & waveclear spike.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3124,
+                    name: "Guinsoo's Rageblade",
+                    cost: 3000,
+                    components: &[(1037, "Pickaxe", 875), (1043, "Recurve Bow", 700), (1052, "Amp Tome", 400)],
+                },
+                "Doubles on-hit procs in extended front-to-back fights.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3302,
+                    name: "Terminus",
+                    cost: 3000,
+                    components: &[(1043, "Recurve Bow", 700), (1038, "B.F. Sword", 1300)],
+                },
+                "Dual armor/magic pen + ramping resists for late teamfights.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3153,
+                    name: "Blade of the Ruined King",
+                    cost: 3200,
+                    components: &[(1053, "Vamp Scepter", 900), (1043, "Recurve Bow", 700), (1037, "Pickaxe", 875)],
+                },
+                "% current-HP shred + slow for kiting bruisers.",
+            ),
+        ],
+        BuildArchetype::ApCarry => vec![
+            (
+                ItemCatalogEntry {
+                    id: 6655,
+                    name: "Luden's Companion",
+                    cost: 2850,
+                    components: &[(3802, "Lost Chapter", 1200), (3145, "Alternator", 1100)],
+                },
+                "Mana sustain + waveclear + burst poke spike.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 4645,
+                    name: "Shadowflame",
+                    cost: 3200,
+                    components: &[(1058, "Large Rod", 1200), (3145, "Alternator", 1100)],
+                },
+                "Flat magic pen + execute crits on low-HP targets.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3089,
+                    name: "Rabadon's Deathcap",
+                    cost: 3600,
+                    components: &[(1058, "Large Rod", 1200)],
+                },
+                "Peak AP multiplier when ahead on gold.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3157,
+                    name: "Zhonya's Hourglass",
+                    cost: 3250,
+                    components: &[(1058, "Large Rod", 1200), (2420, "Seeker's", 1600)],
+                },
+                "Stasis safety for mid-game objective fights.",
+            ),
+        ],
+        BuildArchetype::Tank => vec![
+            (
+                ItemCatalogEntry {
+                    id: 3068,
+                    name: "Sunfire Aegis",
+                    cost: 2700,
+                    components: &[(6660, "Bami's Cinder", 900), (1031, "Chain Vest", 800)],
+                },
+                "Waveclear + melee skirmish burn.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 6665,
+                    name: "Jak'Sho, The Protean",
+                    cost: 3200,
+                    components: &[(1031, "Chain Vest", 800), (1057, "Negatron", 850), (1011, "Giant's Belt", 900)],
+                },
+                "Mixed Armor/MR scaling for long teamfights.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3110,
+                    name: "Frozen Heart",
+                    cost: 2500,
+                    components: &[(3082, "Warden's Mail", 1000), (3024, "Glacial Buckler", 900)],
+                },
+                "Attack-speed slow aura shuts down enemy ADC.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 2504,
+                    name: "Kaenic Rookern",
+                    cost: 2900,
+                    components: &[(3211, "Spectre's Cowl", 1250), (1057, "Negatron", 850)],
+                },
+                "Massive magic shield against AP poke & burst.",
+            ),
+        ],
+        BuildArchetype::AdBruiser => vec![
+            (
+                ItemCatalogEntry {
+                    id: 3078,
+                    name: "Trinity Force",
+                    cost: 3333,
+                    components: &[(3057, "Sheen", 900), (3044, "Phage", 1100), (3051, "Hearthbound Axe", 1200)],
+                },
+                "Spellblade burst + turret pressure spike.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3053,
+                    name: "Sterak's Gage",
+                    cost: 3200,
+                    components: &[(1037, "Pickaxe", 875), (2021, "Tunneler", 1150)],
+                },
+                "Lifeline shield + tenacity for diving backlines.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 6333,
+                    name: "Death's Dance",
+                    cost: 3300,
+                    components: &[(3133, "Caulfield's", 1050), (1031, "Chain Vest", 800)],
+                },
+                "Bleed mitigation + reset heal in skirmishes.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3071,
+                    name: "Black Cleaver",
+                    cost: 3000,
+                    components: &[(3044, "Phage", 1100), (3067, "Kindlegem", 800), (1037, "Pickaxe", 875)],
+                },
+                "Team-wide armor shred + movement speed.",
+            ),
+        ],
+        _ => vec![
+            (
+                ItemCatalogEntry {
+                    id: 3508,
+                    name: "Essence Reaver",
+                    cost: 2900,
+                    components: &[(1038, "B.F. Sword", 1300), (3133, "Caulfield's", 1050), (1018, "Cloak", 600)],
+                },
+                "1st-item mana + haste + crit spike for non-stop trades.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 6675,
+                    name: "Navori Flickerblade",
+                    cost: 2650,
+                    components: &[(3086, "Zeal", 1200), (1042, "Dagger", 250)],
+                },
+                "2nd-item cooldown reset engine for constant mobility.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3031,
+                    name: "Infinity Edge",
+                    cost: 3450,
+                    components: &[(1038, "B.F. Sword", 1300), (1037, "Pickaxe", 875), (1018, "Cloak", 600)],
+                },
+                "Peak crit damage multiplier when enemy armor is low.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3072,
+                    name: "Bloodthirster",
+                    cost: 3400,
+                    components: &[(1038, "B.F. Sword", 1300), (1037, "Pickaxe", 875), (1053, "Vamp Scepter", 900)],
+                },
+                "Lifesteal overshield keeps you healthy between fights.",
+            ),
+            (
+                ItemCatalogEntry {
+                    id: 3026,
+                    name: "Guardian Angel",
+                    cost: 3200,
+                    components: &[(1038, "B.F. Sword", 1300), (1031, "Chain Vest", 800)],
+                },
+                "Revive stopwatch insurance when carrying a big shutdown.",
+            ),
+        ],
+    };
+
+    for (idx, (entry, reason)) in core_pool.into_iter().enumerate() {
+        let base_score = 90 - (idx as i64 * 3);
+        push_unique(
+            &mut options,
+            build_option(
+                entry,
+                if idx == 0 { "CORE SPIKE" } else { "CORE NEXT" },
+                "core",
+                base_score,
+                reason.to_string(),
+                my_item_ids,
+                current_gold,
+            ),
+        );
+    }
+
+    options.sort_by(|a, b| b.fit_score.cmp(&a.fit_score).then_with(|| a.gold_needed.cmp(&b.gold_needed)));
+    options.truncate(3);
+
+    let my_items: Vec<i64> = my_item_ids
+        .iter()
+        .copied()
+        .filter(|&id| id > 0 && !is_trinket_or_consumable(id))
+        .take(6)
+        .collect();
+
+    LiveItemPlan {
+        my_items,
+        boot_rec,
+        options,
+        enemy_profile: LiveThreatProfile {
+            ad_pct,
+            ap_pct,
+            armor_items,
+            mr_items,
+            fed_threats,
+        },
+    }
 }
 
 /// Live Game-State Build Adapter: inspects *who is actually fed* and *what enemies actually bought*,
@@ -452,6 +1326,8 @@ pub fn parse_live_payload(
     let mut my_item_gold = 0i64;
     let mut my_completed_items = 0i64;
     let mut my_item_ids: Vec<i64> = Vec::new();
+    let mut my_is_dead = false;
+    let mut my_respawn_timer = 0.0_f64;
     let mut lane_opp_gold: Option<i64> = None;
     let mut lane_opp_name: Option<String> = None;
     let mut opp_completed_items: Option<i64> = None;
@@ -485,6 +1361,8 @@ pub fn parse_live_payload(
             my_item_gold = ig;
             my_completed_items = completed;
             my_item_ids = ids.clone();
+            my_is_dead = is_dead;
+            my_respawn_timer = respawn;
             if let Some(items) = p["items"].as_array() {
                 for it in items {
                     if it["itemID"].as_i64() == Some(2055) {
@@ -757,6 +1635,14 @@ pub fn parse_live_payload(
         &my_item_ids,
         &enemies,
     );
+    let item_plan = Some(compute_live_item_plan(
+        game_time,
+        &my_champ,
+        &my_role,
+        current_gold,
+        &my_item_ids,
+        &enemies,
+    ));
 
     let nudges = build_earpiece_nudges(
         game_time,
@@ -783,6 +1669,8 @@ pub fn parse_live_payload(
         role: my_role,
         level,
         current_gold,
+        is_dead: my_is_dead,
+        respawn_timer: round_dec(my_respawn_timer, 1),
         kills,
         deaths,
         assists,
@@ -807,6 +1695,7 @@ pub fn parse_live_payload(
         tempo,
         man_advantage,
         next_buy,
+        item_plan,
         focuses,
         nudges,
         allies,
@@ -940,7 +1829,9 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                     item_ids: vec![3006, 3031],
                 },
             ];
-            let next_buy = compute_live_next_buy(1140.0, "Lucian", "adc", 1650, &[3508, 3006], &enemies);
+            let my_items = &[3508, 6675, 3006, 3123];
+            let next_buy = compute_live_next_buy(1140.0, "Lucian", "adc", 1650, my_items, &enemies);
+            let item_plan = Some(compute_live_item_plan(1140.0, "Lucian", "adc", 1650, my_items, &enemies));
             LiveHudSnapshot {
                 active: true,
                 is_mock: true,
@@ -952,6 +1843,8 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                 role: "adc".into(),
                 level: 11,
                 current_gold: 1650,
+                is_dead: true,
+                respawn_timer: 24.0,
                 kills: 4,
                 deaths: 2,
                 assists: 5,
@@ -989,6 +1882,7 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                 }),
                 man_advantage: None,
                 next_buy,
+                item_plan,
                 focuses: vec![
                     LiveFocusTrack { title: "Buy control wards".into(), metric: "control_wards".into(), current: 1.0, threshold: 2.0, op: ">=".into(), passing: false },
                     LiveFocusTrack { title: "Survive early game".into(), metric: "early_deaths".into(), current: 1.0, threshold: 1.0, op: "<=".into(), passing: true },
@@ -1014,7 +1908,9 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                 cs: 124,
                 item_ids: vec![3047, 6610],
             }];
-            let next_buy = compute_live_next_buy(875.0, "Lucian", "adc", 1150, &[3508, 3006], &enemies);
+            let my_items = &[3508, 3006];
+            let next_buy = compute_live_next_buy(875.0, "Lucian", "adc", 1150, my_items, &enemies);
+            let item_plan = Some(compute_live_item_plan(875.0, "Lucian", "adc", 1150, my_items, &enemies));
             LiveHudSnapshot {
                 active: true,
                 is_mock: true,
@@ -1026,6 +1922,8 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                 role: "adc".into(),
                 level: 9,
                 current_gold: 1150,
+                is_dead: false,
+                respawn_timer: 0.0,
                 kills: 3,
                 deaths: 1,
                 assists: 4,
@@ -1060,6 +1958,7 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                 tempo: None,
                 man_advantage: None,
                 next_buy,
+                item_plan,
                 focuses: vec![
                     LiveFocusTrack { title: "Buy control wards".into(), metric: "control_wards".into(), current: 0.0, threshold: 2.0, op: ">=".into(), passing: false },
                     LiveFocusTrack { title: "Survive early game".into(), metric: "early_deaths".into(), current: 1.0, threshold: 1.0, op: "<=".into(), passing: true },
@@ -1095,7 +1994,9 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                     item_ids: vec![3508],
                 },
             ];
-            let next_buy = compute_live_next_buy(930.0, "Lucian", "adc", 1450, &[3508, 3006], &enemies);
+            let my_items = &[3508, 6675, 1001];
+            let next_buy = compute_live_next_buy(930.0, "Lucian", "adc", 1450, my_items, &enemies);
+            let item_plan = Some(compute_live_item_plan(930.0, "Lucian", "adc", 1450, my_items, &enemies));
             LiveHudSnapshot {
                 active: true,
                 is_mock: true,
@@ -1107,6 +2008,8 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                 role: "adc".into(),
                 level: 10,
                 current_gold: 1450,
+                is_dead: false,
+                respawn_timer: 0.0,
                 kills: 4,
                 deaths: 1,
                 assists: 3,
@@ -1144,6 +2047,7 @@ pub fn mock_snapshot(scenario: &str) -> LiveHudSnapshot {
                 }),
                 man_advantage: Some("5v3 · 24s".into()),
                 next_buy,
+                item_plan,
                 focuses: vec![
                     LiveFocusTrack { title: "Buy control wards".into(), metric: "control_wards".into(), current: 1.0, threshold: 2.0, op: ">=".into(), passing: false },
                     LiveFocusTrack { title: "Survive early game".into(), metric: "early_deaths".into(), current: 1.0, threshold: 1.0, op: "<=".into(), passing: true },
@@ -1235,6 +2139,7 @@ mod tests {
         assert_eq!(snap.champion, "Lucian");
         assert_eq!(snap.role, "adc");
         assert_eq!(snap.clock, "15:00");
+        assert!(!snap.is_dead);
         assert!(snap.lane_gold_diff.unwrap() > 1000);
         assert_eq!(snap.item_spike_label.as_deref(), Some("2v1"));
         assert_eq!(snap.kill_streak, 4);
@@ -1249,6 +2154,9 @@ mod tests {
         let nb = snap.next_buy.expect("should suggest anti-heal vs 6/1 Aatrox");
         assert_eq!(nb.tag, "ANTI-HEAL");
         assert!(nb.can_afford);
+        let plan = snap.item_plan.expect("should include live item plan");
+        assert_eq!(plan.options.len(), 3);
+        assert_eq!(plan.options[0].item_id, 3033); // Mortal Reminder ranked #1
     }
 
     #[test]
@@ -1268,5 +2176,119 @@ mod tests {
         assert_eq!(before.unwrap().tag, "ANTI-HEAL");
         let after = compute_live_next_buy(900.0, "Lucian", "adc", 1000, &[3508, 3123], &enemies);
         assert!(after.is_none());
+    }
+
+    #[test]
+    fn computes_ranked_live_item_plan_with_component_gold_subtraction() {
+        let enemies = vec![
+            LivePlayerGold {
+                champion: "Ornn".into(),
+                position: "top".into(),
+                is_me: false,
+                item_gold: 6400,
+                kills: 2,
+                deaths: 1,
+                assists: 6,
+                cs: 158,
+                item_ids: vec![3047, 3068, 3075], // 3 armor items
+            },
+            LivePlayerGold {
+                champion: "Soraka".into(),
+                position: "support".into(),
+                is_me: false,
+                item_gold: 4200,
+                kills: 0,
+                deaths: 1,
+                assists: 11,
+                cs: 18,
+                item_ids: vec![3504],
+            },
+            LivePlayerGold {
+                champion: "Aatrox".into(),
+                position: "jungle".into(),
+                is_me: false,
+                item_gold: 5800,
+                kills: 5,
+                deaths: 2,
+                assists: 4,
+                cs: 130,
+                item_ids: vec![3047, 6610],
+            },
+        ];
+        // Player already owns Essence Reaver (3508), Navori (6675), Berserker's (3006), and Executioner's (3123, 800g)
+        // With 1650g in bag: Mortal Reminder (3300g) - 800g owned = 2500g remaining - 1650g = 850g needed!
+        let plan = compute_live_item_plan(1140.0, "Lucian", "adc", 1650, &[3508, 6675, 3006, 3123], &enemies);
+        assert_eq!(plan.options.len(), 3);
+        let top = &plan.options[0];
+        assert_eq!(top.item_id, 3033);
+        assert_eq!(top.tag, "LIVE PIVOT");
+        assert_eq!(top.gold_needed, 850);
+        assert!(!top.can_afford);
+        assert!(top.components.iter().any(|c| c.item_id == 3123 && c.owned));
+        assert!(top.components.iter().any(|c| c.item_id == 3035 && !c.owned && c.can_afford));
+        assert!(plan.boot_rec.owned);
+        // Never recommends already-owned Essence Reaver or Navori
+        assert!(plan.options.iter().all(|o| o.item_id != 3508 && o.item_id != 6675));
+    }
+
+    #[test]
+    fn weights_enemy_damage_profile_by_live_gold_and_kills() {
+        let enemies = vec![
+            LivePlayerGold {
+                champion: "Zed".into(),
+                position: "mid".into(),
+                is_me: false,
+                item_gold: 7500,
+                kills: 8,
+                deaths: 1,
+                assists: 2,
+                cs: 160,
+                item_ids: vec![3142, 6692],
+            },
+            LivePlayerGold {
+                champion: "Lux".into(),
+                position: "support".into(),
+                is_me: false,
+                item_gold: 2800,
+                kills: 0,
+                deaths: 5,
+                assists: 2,
+                cs: 20,
+                item_ids: vec![3802],
+            },
+        ];
+        // Even though it's 1 AD vs 1 AP by champion count, 8/1 Zed (7500g) massively outweighs 0/5 Lux (2800g)
+        let plan = compute_live_item_plan(900.0, "Lucian", "adc", 1000, &[3508, 1001], &enemies);
+        assert!(plan.enemy_profile.ad_pct >= 68, "Expected fed Zed to push AD% >= 68, got {}", plan.enemy_profile.ad_pct);
+        assert_eq!(plan.boot_rec.item_id, 3047); // Plated Steelcaps!
+        assert!(!plan.boot_rec.owned);
+        assert!(plan.boot_rec.can_afford); // 1200 - 300 T1 boots = 900g <= 1000g!
+        assert_eq!(plan.options[0].item_id, 3026); // Guardian Angel ranked #1 vs 8/1 Zed
+    }
+
+    #[test]
+    fn detects_player_death_state_for_shop_drawer() {
+        let payload = json!({
+            "gameData": { "gameTime": 1100.0, "gameMode": "CLASSIC" },
+            "activePlayer": { "riotId": "Baja#42069", "riotIdGameName": "Baja", "level": 11, "currentGold": 1850.0 },
+            "allPlayers": [
+                {
+                    "riotId": "Baja#42069",
+                    "riotIdGameName": "Baja",
+                    "championName": "Lucian",
+                    "position": "BOTTOM",
+                    "team": "ORDER",
+                    "isDead": true,
+                    "respawnTimer": 27.4,
+                    "scores": { "kills": 5, "deaths": 2, "assists": 3, "creepScore": 145, "wardScore": 14.0 },
+                    "items": [{ "itemID": 3508, "price": 2900, "count": 1 }]
+                }
+            ],
+            "events": { "Events": [] }
+        });
+        let snap = parse_live_payload(&payload, &StaticData::default(), &[]).unwrap();
+        assert!(snap.is_dead);
+        assert!((snap.respawn_timer - 27.4).abs() < 0.1);
+        assert!(snap.item_plan.is_some());
     }
 }

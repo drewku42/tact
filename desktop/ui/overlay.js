@@ -4,6 +4,7 @@ import { getPrototype } from './prototypes.js';
 const hudEl = document.getElementById('hud');
 const mainEl = document.getElementById('hud-main');
 const subEl = document.getElementById('sub-strip');
+const shopEl = document.getElementById('shop-drawer');
 const toastEl = document.getElementById('proto-toast');
 
 let currentSnap = null;
@@ -11,12 +12,13 @@ let currentMode = {
   clickThrough: true,
   opacity: 0.78,
   layout: 'pill',
+  shopOpen: false,
 };
 let toastTimer = null;
 
-function flashProtoToast(proto) {
-  if (!toastEl || !proto) return;
-  toastEl.textContent = `HUD: ${proto.name} · Ctrl+Shift+P to switch`;
+function flashToast(text) {
+  if (!toastEl || !text) return;
+  toastEl.textContent = text;
   toastEl.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
@@ -33,7 +35,10 @@ function render() {
   hudEl.classList.remove('layout-pill', 'layout-ghost', 'layout-wings');
   hudEl.classList.add(`layout-${proto.id}`);
 
-  const { mainHtml, subHtml } = proto.render(currentSnap, { unlocked });
+  const { mainHtml, subHtml, shopHtml } = proto.render(currentSnap, {
+    unlocked,
+    shopOpen: Boolean(currentMode.shopOpen),
+  });
   mainEl.innerHTML = mainHtml;
 
   if (subHtml) {
@@ -42,6 +47,18 @@ function render() {
   } else {
     subEl.innerHTML = '';
     subEl.hidden = true;
+  }
+
+  if (shopEl) {
+    if (shopHtml) {
+      shopEl.innerHTML = shopHtml;
+      shopEl.hidden = false;
+      hudEl.classList.add('shop-expanded');
+    } else {
+      shopEl.innerHTML = '';
+      shopEl.hidden = true;
+      hudEl.classList.remove('shop-expanded');
+    }
   }
 }
 
@@ -56,9 +73,15 @@ function applyMode(mode = {}) {
   if (typeof mode.layout === 'string' && mode.layout.trim()) {
     currentMode.layout = mode.layout.trim().toLowerCase();
   }
+  if (typeof mode.shopOpen === 'boolean') {
+    currentMode.shopOpen = mode.shopOpen;
+  }
   render();
   if (mode.switched) {
-    flashProtoToast(getPrototype(currentMode.layout));
+    const p = getPrototype(currentMode.layout);
+    flashToast(`HUD: ${p.name} · Ctrl+Shift+P to switch`);
+  } else if (mode.shopToggled) {
+    flashToast(currentMode.shopOpen ? 'Live Shop Advisor: OPEN · Ctrl+Shift+I' : 'Live Shop Advisor: COMPACT');
   }
 }
 
@@ -75,6 +98,11 @@ hudEl.addEventListener('click', (ev) => {
     invoke('toggle_overlay_click_through').catch(() => {});
   } else if (action === 'hide') {
     invoke('set_overlay_visible', { visible: false, mock: false }).catch(() => {});
+  } else if (action === 'shop') {
+    invoke('toggle_overlay_shop').catch(() => {
+      currentMode.shopOpen = !currentMode.shopOpen;
+      render();
+    });
   }
 });
 

@@ -45,6 +45,7 @@ pub struct AppState {
     pub cached_records: Arc<Mutex<Vec<GameRecord>>>,
     pub cached_masteries: Arc<Mutex<Vec<ChampionMastery>>>,
     pub overlay_click_through: Arc<Mutex<bool>>,
+    pub overlay_shop_open: Arc<Mutex<bool>>,
     pub overlay_mock: Arc<Mutex<bool>>,
     pub overlay_mock_scenario: Arc<Mutex<String>>,
     pub latest_hud: Arc<Mutex<Option<LiveHudSnapshot>>>,
@@ -60,6 +61,7 @@ impl Default for AppState {
             cached_records: Arc::new(Mutex::new(Vec::new())),
             cached_masteries: Arc::new(Mutex::new(Vec::new())),
             overlay_click_through: Arc::new(Mutex::new(true)),
+            overlay_shop_open: Arc::new(Mutex::new(false)),
             overlay_mock: Arc::new(Mutex::new(false)),
             overlay_mock_scenario: Arc::new(Mutex::new("ahead".to_string())),
             latest_hud: Arc::new(Mutex::new(None)),
@@ -220,6 +222,13 @@ fn position_overlay_top_center(app: &AppHandle) {
     let x = mon_pos.x + ((mon_w - win_w) / 2).max(0);
     let y = mon_pos.y + (8.0 * scale).round() as i32;
     let _ = w.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+}
+
+fn sync_overlay_window_height(app: &AppHandle, expanded: bool) {
+    if let Some(w) = app.get_webview_window("overlay") {
+        let target_h = if expanded { 336.0 } else { 136.0 };
+        let _ = w.set_size(tauri::Size::Logical(tauri::LogicalSize::new(1240.0, target_h)));
+    }
 }
 
 const OVERLAY_LAYOUTS: &[&str] = &["pill", "ghost", "wings"];
@@ -820,6 +829,7 @@ async fn get_overlay_state(app: AppHandle, state: State<'_, AppState>) -> Result
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
     let click_through = *state.overlay_click_through.lock().await;
+    let shop_open = *state.overlay_shop_open.lock().await;
     let is_mock = *state.overlay_mock.lock().await;
     let scenario = state.overlay_mock_scenario.lock().await.clone();
     let hud = if is_mock {
@@ -827,10 +837,13 @@ async fn get_overlay_state(app: AppHandle, state: State<'_, AppState>) -> Result
     } else {
         state.latest_hud.lock().await.clone()
     };
+    let expanded = shop_open || hud.as_ref().map(|h| h.is_dead).unwrap_or(false);
+    sync_overlay_window_height(&app, expanded);
     let cfg = load_config();
     Ok(json!({
         "visible": visible,
         "clickThrough": click_through,
+        "shopOpen": shop_open,
         "opacity": cfg.overlay_opacity,
         "layout": cfg.overlay_layout,
         "isDev": cfg!(debug_assertions),
@@ -856,6 +869,7 @@ async fn set_overlay_visible(
     }
     let is_mock = *state.overlay_mock.lock().await;
     let active_scenario = state.overlay_mock_scenario.lock().await.clone();
+    let shop_open = *state.overlay_shop_open.lock().await;
     // When opening in preview/mock mode, unlock click-through so the user can immediately drag it.
     let click_through = if visible && is_mock {
         *state.overlay_click_through.lock().await = false;
@@ -865,14 +879,54 @@ async fn set_overlay_visible(
     };
     apply_overlay_visibility(&app, visible, click_through);
     if visible && is_mock {
-        let _ = app.emit("live-hud", live_client::mock_snapshot(&active_scenario));
+        let snap = live_client::mock_snapshot(&active_scenario);
+        sync_overlay_window_height(&app, shop_open || snap.is_dead);
+        let _ = app.emit("live-hud", snap);
     }
     Ok(json!({
         "visible": visible,
         "clickThrough": click_through,
+        "shopOpen": shop_open,
         "isMock": is_mock,
         "mockScenario": active_scenario,
     }))
+}
+
+#[tauri::command]
+async fn toggle_overlay_shop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let mut guard = state.overlay_shop_open.lock().await;
+    *guard = !*guard;
+    let shop_open = *guard;
+    drop(guard);
+    let is_dead = state
+        .latest_hud
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| h.is_dead)
+        .unwrap_or(false);
+    sync_overlay_window_height(&app, shop_open || is_dead);
+    let click_through = *state.overlay_click_through.lock().await;
+    let visible = app
+        .get_webview_window("overlay")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let cfg = load_config();
+    let _ = app.emit(
+        "overlay-mode",
+        json!({
+            "visible": visible,
+            "clickThrough": click_through,
+            "shopOpen": shop_open,
+            "shopToggled": true,
+            "opacity": cfg.overlay_opacity,
+            "layout": cfg.overlay_layout,
+        }),
+    );
+    Ok(json!({ "shopOpen": shop_open }))
 }
 
 #[tauri::command]
@@ -1070,6 +1124,7 @@ fn spawn_background_watchers(
     riot: RiotClient,
     lcu_state: Arc<Mutex<LcuStatus>>,
     overlay_ct: Arc<Mutex<bool>>,
+    overlay_shop: Arc<Mutex<bool>>,
     overlay_mock: Arc<Mutex<bool>>,
     latest_hud: Arc<Mutex<Option<LiveHudSnapshot>>>,
 ) {
@@ -1155,6 +1210,7 @@ fn spawn_background_watchers(
     // 2. Live Client Data API (127.0.0.1:2999) watcher powering the single-monitor HUD overlay
     tauri::async_runtime::spawn(async move {
         let mut was_live = false;
+        let mut last_expanded = false;
         loop {
             let is_mock = *overlay_mock.lock().await;
             if !is_mock {
@@ -1167,6 +1223,12 @@ fn spawn_background_watchers(
                 let static_data = riot.static_data().await;
                 match live_client::poll_live_game(&static_data, &focuses).await {
                     Some(snap) => {
+                        let shop_open = *overlay_shop.lock().await;
+                        let expanded = shop_open || snap.is_dead;
+                        if expanded != last_expanded {
+                            sync_overlay_window_height(&app, expanded);
+                            last_expanded = expanded;
+                        }
                         *latest_hud.lock().await = Some(snap.clone());
                         let _ = app.emit("live-hud", &snap);
                         if !was_live && cfg.overlay_enabled && cfg.overlay_auto_show {
@@ -1178,6 +1240,11 @@ fn spawn_background_watchers(
                     None => {
                         if was_live {
                             *latest_hud.lock().await = None;
+                            *overlay_shop.lock().await = false;
+                            if last_expanded {
+                                sync_overlay_window_height(&app, false);
+                                last_expanded = false;
+                            }
                             let _ = app.emit("live-hud", Value::Null);
                             apply_overlay_visibility(&app, false, *overlay_ct.lock().await);
                             was_live = false;
@@ -1224,7 +1291,12 @@ fn spawn_dev_ui_reloader(app: AppHandle) {
     });
 }
 
-fn register_overlay_shortcuts(app: &AppHandle, overlay_ct: Arc<Mutex<bool>>) {
+fn register_overlay_shortcuts(
+    app: &AppHandle,
+    overlay_ct: Arc<Mutex<bool>>,
+    overlay_shop: Arc<Mutex<bool>>,
+    latest_hud: Arc<Mutex<Option<LiveHudSnapshot>>>,
+) {
     let app_h = app.clone();
     let ct_h = overlay_ct.clone();
     let _ = app.global_shortcut().on_shortcut("CmdOrControl+Shift+H", move |_app, _sc, ev| {
@@ -1250,6 +1322,44 @@ fn register_overlay_shortcuts(app: &AppHandle, overlay_ct: Arc<Mutex<bool>>) {
                     .and_then(|w| w.is_visible().ok())
                     .unwrap_or(false);
                 apply_overlay_visibility(&app_o, visible, ct);
+            }
+        }
+    });
+
+    // Toggle expandable Live Shop & Itemization Advisor drawer mid-game
+    let app_i = app.clone();
+    let ct_i = overlay_ct.clone();
+    let shop_i = overlay_shop;
+    let hud_i = latest_hud;
+    let _ = app.global_shortcut().on_shortcut("CmdOrControl+Shift+I", move |_app, _sc, ev| {
+        if ev.state == ShortcutState::Pressed {
+            if let Ok(mut guard) = shop_i.try_lock() {
+                *guard = !*guard;
+                let shop_open = *guard;
+                drop(guard);
+                let is_dead = hud_i
+                    .try_lock()
+                    .ok()
+                    .and_then(|h| h.as_ref().map(|s| s.is_dead))
+                    .unwrap_or(false);
+                sync_overlay_window_height(&app_i, shop_open || is_dead);
+                let ct = ct_i.try_lock().map(|g| *g).unwrap_or(true);
+                let visible = app_i
+                    .get_webview_window("overlay")
+                    .and_then(|w| w.is_visible().ok())
+                    .unwrap_or(false);
+                let cfg = load_config();
+                let _ = app_i.emit(
+                    "overlay-mode",
+                    json!({
+                        "visible": visible,
+                        "clickThrough": ct,
+                        "shopOpen": shop_open,
+                        "shopToggled": true,
+                        "opacity": cfg.overlay_opacity,
+                        "layout": cfg.overlay_layout,
+                    }),
+                );
             }
         }
     });
@@ -1284,6 +1394,7 @@ pub fn run() {
     let watcher_riot = state.riot.clone();
     let watcher_lcu = state.lcu.clone();
     let watcher_ct = state.overlay_click_through.clone();
+    let watcher_shop = state.overlay_shop_open.clone();
     let watcher_mock = state.overlay_mock.clone();
     let watcher_hud = state.latest_hud.clone();
     let tray_ct = state.overlay_click_through.clone();
@@ -1355,7 +1466,12 @@ pub fn run() {
             let _ = tray_builder.build(app);
 
             position_overlay_top_center(app.handle());
-            register_overlay_shortcuts(app.handle(), watcher_ct.clone());
+            register_overlay_shortcuts(
+                app.handle(),
+                watcher_ct.clone(),
+                watcher_shop.clone(),
+                watcher_hud.clone(),
+            );
             #[cfg(debug_assertions)]
             spawn_dev_ui_reloader(app.handle().clone());
             spawn_background_watchers(
@@ -1363,6 +1479,7 @@ pub fn run() {
                 watcher_riot,
                 watcher_lcu,
                 watcher_ct,
+                watcher_shop,
                 watcher_mock,
                 watcher_hud,
             );
@@ -1396,6 +1513,7 @@ pub fn run() {
             get_overlay_state,
             set_overlay_visible,
             toggle_overlay_click_through,
+            toggle_overlay_shop,
             reset_overlay_position,
             cycle_overlay_layout,
             check_for_update,

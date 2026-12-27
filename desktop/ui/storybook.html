@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tact HUD Storybook</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpolygon points='16,3 29,27 3,27' fill='%23d8ae56'/%3E%3C/svg%3E">
   <style>
     * { box-sizing: border-box; }
     body {
@@ -25,8 +26,8 @@
       border-radius: 10px;
     }
     .toolbar h1 { font-size: 15px; margin: 0; color: #d8ae56; letter-spacing: 0.02em; }
-    .toolbar label { display: inline-flex; align-items: center; gap: 7px; color: #9aa7bd; font-size: 12px; }
-    .toolbar input[type="range"] { width: 100px; accent-color: #d8ae56; }
+    .toolbar label { display: inline-flex; align-items: center; gap: 7px; color: #9aa7bd; font-size: 12px; cursor: pointer; }
+    .toolbar input[type="range"] { width: 96px; accent-color: #d8ae56; }
     .proto-tabs {
       display: inline-flex;
       gap: 5px;
@@ -94,12 +95,16 @@
       overflow-x: auto;
     }
     iframe {
-      width: 1240px;
-      height: 110px;
+      width: min(1240px, 100%);
+      height: 116px;
       border: 1px dashed rgba(255, 255, 255, 0.08);
       border-radius: 8px;
       background: transparent;
       flex: none;
+      transition: height 0.15s ease;
+    }
+    iframe.expanded {
+      height: 336px;
     }
   </style>
 </head>
@@ -107,7 +112,7 @@
   <div class="toolbar">
     <h1>▲ Tact HUD Storybook</h1>
     <div class="proto-tabs" id="proto-tabs">
-      <button type="button" class="proto-tab active" data-proto="compare">Compare All 3</button>
+      <button type="button" class="proto-tab active" data-proto="compare">Compare All 3 + Shop</button>
       <button type="button" class="proto-tab" data-proto="pill">Pill Bar</button>
       <button type="button" class="proto-tab" data-proto="ghost">Ghost Minimal</button>
       <button type="button" class="proto-tab" data-proto="wings">Split Wings</button>
@@ -118,6 +123,9 @@
       <input id="op-range" type="range" min="45" max="96" value="78">
     </label>
     <label>
+      <input id="shop-chk" type="checkbox"> Shop Drawer (Ctrl+Shift+I)
+    </label>
+    <label>
       <input id="unlock-chk" type="checkbox"> Unlocked (Drag Mode)
     </label>
   </div>
@@ -125,15 +133,111 @@
   <div id="stories"></div>
 
   <script>
+    const TANKS_ITEM_PLAN = {
+      myItems: [3508, 6675, 3006, 3123],
+      bootRec: {
+        itemId: 3006, name: "Berserker's Greaves", cost: 1100,
+        goldNeeded: 0, canAfford: false, owned: true,
+        reason: 'Default attack-speed DPS spike for smooth kiting',
+      },
+      enemyProfile: {
+        adPct: 66, apPct: 34, armorItems: 5, mrItems: 0,
+        fedThreats: [
+          { champion: 'Ornn', kda: '2/1', tag: '3 Armor' },
+          { champion: 'Aatrox', kda: '5/2', tag: 'Sustain' },
+          { champion: 'Soraka', kda: '0/1', tag: 'Sustain' },
+        ],
+      },
+      options: [
+        {
+          itemId: 3033, name: 'Mortal Reminder', tag: 'LIVE PIVOT', priority: 'high',
+          fitScore: 97, totalCost: 3300, goldNeeded: 850, canAfford: false,
+          reason: '5 armor items live + Aatrox (5/2) sustain — solves both in 1 slot.',
+          components: [
+            { itemId: 3123, name: "Executioner's", cost: 800, owned: true, canAfford: false },
+            { itemId: 3035, name: 'Last Whisper', cost: 1450, owned: false, canAfford: true },
+            { itemId: 1018, name: 'Cloak', cost: 600, owned: false, canAfford: true },
+          ],
+        },
+        {
+          itemId: 3031, name: 'Infinity Edge', tag: 'CORE NEXT', priority: 'core',
+          fitScore: 87, totalCost: 3450, goldNeeded: 1800, canAfford: false,
+          reason: 'Peak crit damage multiplier once enemy armor is answered.',
+          components: [
+            { itemId: 1038, name: 'B.F. Sword', cost: 1300, owned: false, canAfford: true },
+            { itemId: 1037, name: 'Pickaxe', cost: 875, owned: false, canAfford: true },
+            { itemId: 1018, name: 'Cloak', cost: 600, owned: false, canAfford: true },
+          ],
+        },
+        {
+          itemId: 3026, name: 'Guardian Angel', tag: 'ANTI-DIVE', priority: 'medium',
+          fitScore: 84, totalCost: 3200, goldNeeded: 1550, canAfford: false,
+          reason: 'Revive stopwatch insurance when carrying a big mid-game shutdown.',
+          components: [
+            { itemId: 1038, name: 'B.F. Sword', cost: 1300, owned: false, canAfford: true },
+            { itemId: 1031, name: 'Chain Vest', cost: 800, owned: false, canAfford: true },
+          ],
+        },
+      ],
+    };
+
+    const ASSASSIN_ITEM_PLAN = {
+      myItems: [3508, 6675, 1001, 1038],
+      bootRec: {
+        itemId: 3047, name: 'Plated Steelcaps', cost: 1200,
+        goldNeeded: 0, canAfford: true, owned: false,
+        reason: 'Zed (8/1) AD dive + 74% live AD threat',
+      },
+      enemyProfile: {
+        adPct: 74, apPct: 26, armorItems: 1, mrItems: 0,
+        fedThreats: [
+          { champion: 'Zed', kda: '8/1', tag: 'AD Dive' },
+        ],
+      },
+      options: [
+        {
+          itemId: 3026, name: 'Guardian Angel', tag: 'ANTI-DIVE', priority: 'high',
+          fitScore: 95, totalCost: 3200, goldNeeded: 0, canAfford: true,
+          reason: 'Zed is 8/1 (7500g) — armor + revive protects your 700g shutdown.',
+          components: [
+            { itemId: 1038, name: 'B.F. Sword', cost: 1300, owned: true, canAfford: false },
+            { itemId: 1031, name: 'Chain Vest', cost: 800, owned: false, canAfford: true },
+          ],
+        },
+        {
+          itemId: 3031, name: 'Infinity Edge', tag: 'CORE NEXT', priority: 'core',
+          fitScore: 87, totalCost: 3450, goldNeeded: 150, canAfford: false,
+          reason: 'Peak crit damage multiplier when enemy armor is low.',
+          components: [
+            { itemId: 1038, name: 'B.F. Sword', cost: 1300, owned: true, canAfford: false },
+            { itemId: 1037, name: 'Pickaxe', cost: 875, owned: false, canAfford: true },
+            { itemId: 1018, name: 'Cloak', cost: 600, owned: false, canAfford: true },
+          ],
+        },
+        {
+          itemId: 3072, name: 'Bloodthirster', tag: 'CORE NEXT', priority: 'core',
+          fitScore: 84, totalCost: 3400, goldNeeded: 100, canAfford: false,
+          reason: 'Lifesteal overshield keeps you healthy between skirmishes.',
+          components: [
+            { itemId: 1038, name: 'B.F. Sword', cost: 1300, owned: true, canAfford: false },
+            { itemId: 1037, name: 'Pickaxe', cost: 875, owned: false, canAfford: true },
+            { itemId: 1053, name: 'Vamp Scepter', cost: 900, owned: false, canAfford: true },
+          ],
+        },
+      ],
+    };
+
     const STORIES = [
       {
-        name: '1. Worst-Case Stress Test (3 Focuses + Soul Point + Bounty + Tempo + Next Buy + Nudge)',
+        name: '1. Worst-Case Compact Stress Test (3 Focuses + Soul Point + Bounty + Tempo + Next Buy + Nudge)',
         meta: 'Exact overflow regression check from live Sion match + maximum badges',
         hud: {
-          active: true, isMock: false, role: 'jungle', csPerMin: 6.1, projectedCs10: null,
+          active: true, isMock: false, isDead: false, respawnTimer: 0,
+          role: 'jungle', level: 13, gameTimeSec: 1260, currentGold: 1120,
+          csPerMin: 6.1, projectedCs10: null,
           laneGoldDiff: 960, laneOpponent: 'Taliyah', teamGoldDiff: -1600,
           myCompletedItems: 3, oppCompletedItems: 2, itemSpikeLabel: '3v2',
-          killStreak: 5, shutdownGold: 700, hasControlWard: false,
+          killStreak: 5, shutdownGold: 700, hasControlWard: false, hasFarsight: false,
           objectives: { allyDragons: 3, enemyDragons: 1, allyGrubs: 0, enemyGrubs: 3, allyBarons: 0, enemyBarons: 0, soulStatus: 'SOUL PT' },
           tempo: { label: '3v4 · 6s', favorable: false },
           focuses: [
@@ -142,37 +246,66 @@
             { title: 'Survive the early game', metric: 'early_deaths', current: 0, threshold: 1, op: '<=', passing: true },
           ],
           nextBuy: { priority: 'high', tag: 'ARMOR PEN', item: 'Last Whisper (1450g) → LDR', cost: 1450, canAfford: false },
+          itemPlan: TANKS_ITEM_PLAN,
           nudges: [{ severity: 'warn', title: 'Late-game death timers', body: 'One pick loses Baron.' }],
           enemies: [{}],
         },
       },
       {
-        name: '2. Snowballing Ahead (2v1 Spike + 5v3 Push Window + 700g Bounty)',
-        meta: 'Lucian ADC · 15:30',
+        name: '2. Grey-Screen Live Shop Advisor (Auto-Expanded on Death · 1,650g in bag)',
+        meta: 'Lucian ADC · 19:00 · Owns Executioner\'s ✓ (subtracted from Mortal Reminder)',
         hud: {
-          active: true, isMock: true, role: 'adc', csPerMin: 7.8, projectedCs10: null,
+          active: true, isMock: true, isDead: true, respawnTimer: 24,
+          role: 'adc', level: 11, gameTimeSec: 1140, currentGold: 1650,
+          csPerMin: 8.2, projectedCs10: null,
+          laneGoldDiff: 850, laneOpponent: 'Jinx', teamGoldDiff: 500,
+          myCompletedItems: 2, oppCompletedItems: 2, itemSpikeLabel: '2v2',
+          killStreak: 2, shutdownGold: 0, hasControlWard: false, hasFarsight: true,
+          objectives: { allyDragons: 2, enemyDragons: 1, allyGrubs: 3, enemyGrubs: 3, allyBarons: 0, enemyBarons: 0, soulStatus: null },
+          tempo: { label: '4v5 · 16s', favorable: false },
+          focuses: [
+            { title: 'Buy control wards', metric: 'control_wards', current: 1, threshold: 2, op: '>=', passing: false },
+            { title: 'Survive early game', metric: 'early_deaths', current: 1, threshold: 1, op: '<=', passing: true },
+          ],
+          nextBuy: { priority: 'high', tag: 'LIVE PIVOT', item: 'Finish Mortal Reminder', cost: 2500, canAfford: false },
+          itemPlan: TANKS_ITEM_PLAN,
+          nudges: [{ severity: 'info', title: 'Spend 1,650g before 3rd Dragon', body: 'Grab Last Whisper (1450g) + Control Ward (75g) right now.' }],
+          enemies: [{}],
+        },
+      },
+      {
+        name: '3. Fed AD Assassin Recall (BUY NOW Guardian Angel + Plated Steelcaps Ready)',
+        meta: 'Lucian ADC · 15:30 · 2,000g in bag · Live 74% AD danger from 8/1 Zed',
+        forceShop: true,
+        hud: {
+          active: true, isMock: true, isDead: false, respawnTimer: 0,
+          role: 'adc', level: 10, gameTimeSec: 930, currentGold: 2000,
+          csPerMin: 7.8, projectedCs10: null,
           laneGoldDiff: 1120, laneOpponent: 'Smolder', teamGoldDiff: 1250,
           myCompletedItems: 2, oppCompletedItems: 1, itemSpikeLabel: '2v1',
-          killStreak: 5, shutdownGold: 700, hasControlWard: true,
+          killStreak: 5, shutdownGold: 700, hasControlWard: true, hasFarsight: false,
           objectives: { allyDragons: 3, enemyDragons: 1, allyGrubs: 4, enemyGrubs: 2, allyBarons: 0, enemyBarons: 0, soulStatus: 'SOUL PT' },
           tempo: { label: '5v3 · 24s', favorable: true },
           focuses: [
             { title: 'Buy control wards', metric: 'control_wards', current: 1, threshold: 2, op: '>=', passing: false },
             { title: 'Survive early game', metric: 'early_deaths', current: 1, threshold: 1, op: '<=', passing: true },
           ],
-          nextBuy: { priority: 'high', tag: 'SURVIVAL', item: 'Guardian Angel / Steelcaps', cost: 1200, canAfford: true },
-          nudges: [{ severity: 'good', title: 'Protect your lead', body: 'Shove mid first, avoid solo sidelane.' }],
+          nextBuy: { priority: 'high', tag: 'ANTI-DIVE', item: 'Guardian Angel / Plated Steelcaps', cost: 1200, canAfford: true },
+          itemPlan: ASSASSIN_ITEM_PLAN,
+          nudges: [{ severity: 'good', title: 'Protect your 700g bounty', body: 'Finish Guardian Angel or Steelcaps before contesting Soul Point.' }],
           enemies: [{}],
         },
       },
       {
-        name: '3. Early Lane Phase (0:00 – 8:00 Practice Tool / Early Game)',
+        name: '4. Early Lane Phase (0:00 – 8:00 Practice Tool / Early Game)',
         meta: 'Minimal clean bar when no objectives, no bounty, and no nudges are active',
         hud: {
-          active: true, isMock: false, role: 'adc', csPerMin: 7.4, projectedCs10: 76,
+          active: true, isMock: false, isDead: false, respawnTimer: 0,
+          role: 'adc', level: 6, gameTimeSec: 390, currentGold: 620,
+          csPerMin: 7.4, projectedCs10: 76,
           laneGoldDiff: 320, laneOpponent: 'Jinx', teamGoldDiff: 250,
           myCompletedItems: 0, oppCompletedItems: 0, itemSpikeLabel: null,
-          killStreak: 1, shutdownGold: 0, hasControlWard: true,
+          killStreak: 1, shutdownGold: 0, hasControlWard: true, hasFarsight: false,
           objectives: { allyDragons: 0, enemyDragons: 0, allyGrubs: 0, enemyGrubs: 0, allyBarons: 0, enemyBarons: 0, soulStatus: null },
           tempo: null,
           focuses: [
@@ -180,71 +313,84 @@
             { title: 'Survive early game', metric: 'early_deaths', current: 0, threshold: 1, op: '<=', passing: true },
           ],
           nextBuy: null,
+          itemPlan: null,
           nudges: [],
-          enemies: [{}],
-        },
-      },
-      {
-        name: '4. Armor Tanks + Healer (Mortal Reminder Combined Pivot)',
-        meta: '4v5 Stall Warning + Affordable Executioner\'s',
-        hud: {
-          active: true, isMock: true, role: 'adc', csPerMin: 8.2, projectedCs10: null,
-          laneGoldDiff: 850, laneOpponent: 'Jinx', teamGoldDiff: 500,
-          myCompletedItems: 2, oppCompletedItems: 2, itemSpikeLabel: '2v2',
-          killStreak: 2, shutdownGold: 0, hasControlWard: true,
-          objectives: { allyDragons: 2, enemyDragons: 1, allyGrubs: 3, enemyGrubs: 3, allyBarons: 0, enemyBarons: 0, soulStatus: null },
-          tempo: { label: '4v5 · 16s', favorable: false },
-          focuses: [
-            { title: 'Buy control wards', metric: 'control_wards', current: 1, threshold: 2, op: '>=', passing: false },
-            { title: 'Survive early game', metric: 'early_deaths', current: 1, threshold: 1, op: '<=', passing: true },
-          ],
-          nextBuy: { priority: 'high', tag: 'LIVE PIVOT', item: "Executioner's (800g) → Mortal Reminder", cost: 800, canAfford: true },
-          nudges: [{ severity: 'info', title: 'Recall window (1650g in bag)', body: 'Finish armor pen + anti-heal before 3rd Dragon.' }],
           enemies: [{}],
         },
       },
     ];
 
     const COMPARE_CARDS = [
-      { layout: 'pill', label: 'Prototype 1 — Pill Bar (Default)', desc: 'Frosted glass capsule · Stress Test' },
-      { layout: 'ghost', label: 'Prototype 2 — Ghost Minimal', desc: 'Zero box chrome, shadowed text · Stress Test' },
-      { layout: 'wings', label: 'Prototype 3 — Split Wings', desc: 'Left econ pod + open center + right combat pod · Stress Test' },
+      { layout: 'pill', label: 'Prototype 1 — Pill Bar (Compact Combat)', desc: 'Frosted glass capsule · Worst-Case Stress Test', hud: STORIES[0].hud, forceShop: false },
+      { layout: 'pill', label: 'Phase 2 — Grey-Screen Live Shop Advisor (Auto-Expanded)', desc: 'Auto-opens on death or Ctrl+Shift+I · Component-subtracted gold + Live AD/AP split', hud: STORIES[1].hud, forceShop: false },
+      { layout: 'ghost', label: 'Prototype 2 — Ghost Minimal', desc: 'Zero box chrome, shadowed text · Stress Test', hud: STORIES[0].hud, forceShop: false },
+      { layout: 'wings', label: 'Prototype 3 — Split Wings', desc: 'Left econ pod + open center + right combat pod · Stress Test', hud: STORIES[0].hud, forceShop: false },
     ];
 
     const container = document.getElementById('stories');
     const opRange = document.getElementById('op-range');
     const opLbl = document.getElementById('op-lbl');
+    const shopChk = document.getElementById('shop-chk');
     const unlockChk = document.getElementById('unlock-chk');
     const tabsEl = document.getElementById('proto-tabs');
     let activeProto = 'compare';
     let frames = [];
 
     function pushState(entry) {
+      const shopOpen = Boolean(shopChk.checked || entry.forceShop);
+      const willExpand = Boolean(entry.hud?.itemPlan && (entry.hud?.isDead || shopOpen));
+      entry.iframe.classList.toggle('expanded', willExpand);
       const mode = {
         clickThrough: !unlockChk.checked,
         opacity: Number(opRange.value) / 100,
         layout: entry.layout,
+        shopOpen,
       };
       entry.iframe.contentWindow.postMessage({ type: 'tact-storybook-state', mode, hud: entry.hud }, '*');
-      setTimeout(() => checkOverflow(entry), 90);
+      setTimeout(() => auditFrame(entry), 120);
     }
 
-    function checkOverflow(entry) {
+    function auditFrame(entry) {
       try {
         const doc = entry.iframe.contentDocument;
+        const hud = doc.getElementById('hud');
         const bar = doc.getElementById('bar');
-        if (!bar) return;
+        if (!bar || !hud) return;
+
+        const imgs = [...doc.querySelectorAll('img')];
+        const pending = imgs.filter((im) => !im.complete);
+        if (pending.length) {
+          pending.forEach((im) => {
+            im.addEventListener('load', () => auditFrame(entry), { once: true });
+            im.addEventListener('error', () => auditFrame(entry), { once: true });
+          });
+        }
+        const broken = imgs.filter((im) => im.complete && im.naturalWidth === 0).map((im) => im.src);
+
         const barW = Math.ceil(bar.getBoundingClientRect().width);
+        const hudH = Math.ceil(hud.getBoundingClientRect().height);
+        const frameH = entry.iframe.clientHeight;
         let overflow = Math.max(0, Math.ceil(bar.scrollWidth - bar.clientWidth));
-        doc.querySelectorAll('.bar, .strip').forEach((el) => {
+        doc.querySelectorAll('.bar, .strip, .shop-panel, .shop-head, .shop-threats, .shop-grid, .shop-foot').forEach((el) => {
           overflow = Math.max(overflow, Math.ceil(el.scrollWidth - el.clientWidth));
         });
-        if (overflow > 1) {
+        const vertClip = Math.max(0, hudH - frameH);
+
+        if (pending.length > 0) {
+          entry.badge.className = 'check-badge';
+          entry.badge.textContent = `Loading ${pending.length}/${imgs.length} imgs…`;
+        } else if (overflow > 1 || broken.length > 0 || vertClip > 2) {
           entry.badge.className = 'check-badge fail';
-          entry.badge.textContent = `CLIPPED +${overflow}px (bar ${barW}px)`;
+          const parts = [];
+          if (overflow > 1) parts.push(`+${overflow}px horiz`);
+          if (vertClip > 2) parts.push(`+${vertClip}px tall (${hudH}/${frameH})`);
+          if (broken.length > 0) parts.push(`${broken.length} broken imgs`);
+          entry.badge.textContent = `FAIL · ${parts.join(' · ')}`;
+          entry.badge.title = JSON.stringify({ overflow, vertClip, hudH, frameH, broken });
         } else {
           entry.badge.className = 'check-badge';
-          entry.badge.textContent = `PASS · 0px overflow (${barW}px / 1240px)`;
+          entry.badge.textContent = `PASS · 0px overflow · ${imgs.length}/${imgs.length} imgs · ${barW}×${hudH}px`;
+          entry.badge.title = 'All checks green';
         }
       } catch (e) {
         entry.badge.textContent = 'Rendered';
@@ -255,41 +401,37 @@
       container.innerHTML = '';
       frames = [];
       const items = activeProto === 'compare'
-        ? [
-            ...COMPARE_CARDS.map((c) => ({
-              title: c.label,
-              meta: c.desc,
-              layout: c.layout,
-              hud: STORIES[0].hud,
-            })),
-            {
-              title: 'Prototype 3 — Split Wings (Early Lane Phase)',
-              meta: 'Clean light layout when no objectives/bounties are active',
-              layout: 'wings',
-              hud: STORIES[2].hud,
-            },
-          ]
+        ? COMPARE_CARDS.map((c) => ({
+            title: c.label,
+            meta: c.desc,
+            layout: c.layout,
+            hud: c.hud,
+            forceShop: c.forceShop,
+          }))
         : STORIES.map((s) => ({
             title: s.name,
             meta: `${s.meta} · layout=${activeProto}`,
             layout: activeProto,
             hud: s.hud,
+            forceShop: Boolean(s.forceShop),
           }));
 
       items.forEach((item) => {
         const sec = document.createElement('section');
         sec.className = 'story';
+        const initExpanded = Boolean(item.hud?.itemPlan && (item.hud?.isDead || item.forceShop || shopChk.checked));
         sec.innerHTML = `
           <div class="story-head">
             <div><strong>${item.title}</strong> <span class="meta">· ${item.meta}</span></div>
             <span class="check-badge">Checking…</span>
           </div>
-          <div class="stage"><iframe src="overlay.html" title="${item.title}"></iframe></div>
+          <div class="stage"><iframe class="${initExpanded ? 'expanded' : ''}" src="overlay.html" title="${item.title}"></iframe></div>
         `;
         container.appendChild(sec);
         const entry = {
           layout: item.layout,
           hud: item.hud,
+          forceShop: item.forceShop,
           iframe: sec.querySelector('iframe'),
           badge: sec.querySelector('.check-badge'),
         };
@@ -312,6 +454,7 @@
     });
 
     opRange.oninput = syncAll;
+    shopChk.onchange = syncAll;
     unlockChk.onchange = syncAll;
     buildStories();
   </script>
