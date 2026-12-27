@@ -338,27 +338,7 @@ pub async fn get_champ_select_session() -> Result<Option<ChampSelectSession>, St
     let mut bans = my_team_bans.clone();
     bans.extend_from_slice(&their_team_bans);
 
-    let timer_phase = raw["timer"]["phase"].as_str().unwrap_or("");
-    let ban_in_progress = raw["actions"]
-        .as_array()
-        .map(|groups| {
-            groups.iter().any(|g| {
-                g.as_array().map(|acts| {
-                    acts.iter().any(|a| {
-                        a["type"].as_str() == Some("ban") && a["isInProgress"].as_bool() == Some(true)
-                    })
-                }).unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
-    let phase = if timer_phase.eq_ignore_ascii_case("PLANNING") || ban_in_progress {
-        "ban"
-    } else if timer_phase.eq_ignore_ascii_case("FINALIZATION") {
-        "finalization"
-    } else {
-        "pick"
-    }
-    .to_string();
+    let phase = detect_champ_select_phase(&raw).to_string();
 
     Ok(Some(ChampSelectSession {
         active: true,
@@ -372,6 +352,32 @@ pub async fn get_champ_select_session() -> Result<Option<ChampSelectSession>, St
         my_team_bans,
         their_team_bans,
     }))
+}
+
+pub(crate) fn detect_champ_select_phase(raw: &Value) -> &'static str {
+    let timer_phase = raw["timer"]["phase"].as_str().unwrap_or("");
+    let ban_in_progress = raw["actions"]
+        .as_array()
+        .map(|groups| {
+            groups.iter().any(|g| {
+                g.as_array()
+                    .map(|acts| {
+                        acts.iter().any(|a| {
+                            a["type"].as_str() == Some("ban")
+                                && a["isInProgress"].as_bool() == Some(true)
+                        })
+                    })
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+    if timer_phase.eq_ignore_ascii_case("PLANNING") || ban_in_progress {
+        "ban"
+    } else if timer_phase.eq_ignore_ascii_case("FINALIZATION") {
+        "finalization"
+    } else {
+        "pick"
+    }
 }
 
 /// 1-click import a rune page into the local League Client.
@@ -518,5 +524,31 @@ mod tests {
     #[test]
     fn rejects_malformed_lockfile() {
         assert!(parse_lockfile("bad:data", PathBuf::from("/tmp/lockfile")).is_none());
+    }
+
+    #[test]
+    fn detects_ban_pick_and_finalization_phases() {
+        assert_eq!(
+            detect_champ_select_phase(&serde_json::json!({ "timer": { "phase": "PLANNING" }, "actions": [] })),
+            "ban"
+        );
+        assert_eq!(
+            detect_champ_select_phase(&serde_json::json!({
+                "timer": { "phase": "BAN_PICK" },
+                "actions": [[{ "type": "ban", "isInProgress": true }]]
+            })),
+            "ban"
+        );
+        assert_eq!(
+            detect_champ_select_phase(&serde_json::json!({
+                "timer": { "phase": "BAN_PICK" },
+                "actions": [[{ "type": "pick", "isInProgress": true }]]
+            })),
+            "pick"
+        );
+        assert_eq!(
+            detect_champ_select_phase(&serde_json::json!({ "timer": { "phase": "FINALIZATION" }, "actions": [] })),
+            "finalization"
+        );
     }
 }

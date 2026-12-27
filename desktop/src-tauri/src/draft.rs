@@ -693,6 +693,18 @@ pub fn analyze_draft(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let style = input
+        .style
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| matches!(s.as_str(), "lane" | "balanced" | "team"))
+        .unwrap_or_else(|| "balanced".to_string());
+    let (lane_w, team_w) = match style.as_str() {
+        "lane" => (1.35_f64, 0.70_f64),
+        "team" => (0.75_f64, 1.40_f64),
+        _ => (1.0_f64, 1.0_f64),
+    };
+
     let mut recommendations: Vec<(f64, Value)> = Vec::new();
     for (k, (champ, games, wins, kda_sum, gd15_sum)) in recent_pool {
         if unavailable.contains(&k) && my_champ_norm.as_deref() != Some(k.as_str()) {
@@ -744,7 +756,7 @@ pub fn analyze_draft(
         // Factor 2: Live OP.GG Counter / Matchup WR vs Enemy Laner
         if let (Some(opp), Some(sig)) = (enemy_lane, candidate_signals.get(&k)) {
             if let Some(h2h_wr) = sig.head_to_head_wr {
-                let mu_delta = round_dec(((h2h_wr - 50.0) * 0.65).clamp(-3.5, 3.5), 1);
+                let mu_delta = round_dec(((h2h_wr - 50.0) * 0.65 * lane_w).clamp(-4.2, 4.2), 1);
                 pred_wr += mu_delta;
                 factors.push(json!({
                     "label": format!("vs {opp} (OP.GG)"),
@@ -757,7 +769,7 @@ pub fn analyze_draft(
             }
         } else if enemy_lane.is_none() {
             // Factor 5 (when enemy not shown): Blind-pick safety
-            let blind_delta = if t.blind_safe { 1.1 } else { -0.4 };
+            let blind_delta = round_dec((if t.blind_safe { 1.1 } else { -0.4 }) * lane_w, 1);
             pred_wr += blind_delta;
             factors.push(json!({
                 "label": if t.blind_safe { "Safe Blind Pick" } else { "Counter-Prone Blind" },
@@ -765,8 +777,13 @@ pub fn analyze_draft(
             }));
         }
 
+        if style == "lane" && t.early_bully {
+            pred_wr += 0.6;
+            factors.push(json!({ "label": "Lane Bully Edge", "delta": 0.6 }));
+        }
+
         // Factor 3: Team AD/AP Damage Ratio (staying inside 20–80% AD green zone)
-        let dmg_delta = if other_ally_ad >= 3 && other_ally_ap == 0 {
+        let raw_dmg_delta = if other_ally_ad >= 3 && other_ally_ap == 0 {
             match t.dmg {
                 DamageType::Ap => 2.2,
                 DamageType::Hybrid => 1.5,
@@ -781,6 +798,7 @@ pub fn analyze_draft(
         } else {
             0.0
         };
+        let dmg_delta = round_dec(raw_dmg_delta * team_w, 1);
         if dmg_delta != 0.0 {
             pred_wr += dmg_delta;
             let lbl = if dmg_delta > 0.0 {
@@ -816,7 +834,7 @@ pub fn analyze_draft(
             syn_delta += 1.2;
             reasons.push("High tank-shredding DPS into enemy frontline".to_string());
         }
-        syn_delta = round_dec(syn_delta.clamp(-2.0, 2.8), 1);
+        syn_delta = round_dec((syn_delta * team_w).clamp(-2.5, 3.6), 1);
         if syn_delta.abs() >= 0.2 {
             pred_wr += syn_delta;
             factors.push(json!({ "label": "Comp & Lane Synergy", "delta": syn_delta }));
@@ -1267,13 +1285,6 @@ pub fn analyze_draft(
     let early_strength = round_dec((2.6 + (ally_early_cnt - enemy_early_cnt) * 0.65).clamp(0.8, 4.9), 1);
 
     // 7. Ban Phase Recommendations (Top 10 Role Bans + Top 10 Overall Bans, excluding already banned/picked/my main)
-    let style = input
-        .style
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| matches!(s.as_str(), "lane" | "balanced" | "team"))
-        .unwrap_or_else(|| "balanced".to_string());
-
     let role_ban_pool: &[&str] = match role.as_str() {
         "adc" => &[
             "Caitlyn", "Draven", "Smolder", "Jinx", "Miss Fortune", "Xayah", "Twitch", "Sivir",
@@ -1469,5 +1480,67 @@ mod tests {
         assert!(factors.len() >= 3);
         assert_eq!(res["selectedSummary"]["champion"], "Kai'Sa");
         assert!(res["matchupMatrix"][3]["enemy"]["score"].as_f64().unwrap() >= 3.3);
+    }
+
+    #[test]
+    fn style_tilts_lane_vs_team_weights() {
+        // Full-AD allies + enemy frontline tanks: Kai'Sa gets huge Team Comp / AD-AP fix bonus,
+        // while Lucian (early bully + strong OP.GG lane counter) gets huge Lane bonus.
+        let make_input = |style: &str| DraftInput {
+            my_role: "adc".into(),
+            my_champion: None,
+            enemy_laner: Some("Smolder".into()),
+            allies: vec!["Garen".into(), "Viego".into(), "Zed".into(), "Nautilus".into()],
+            enemies: vec!["Ornn".into(), "Amumu".into(), "Smolder".into()],
+            bans: vec![],
+            ally_slots: vec![],
+            enemy_slots: vec![],
+            style: Some(style.into()),
+        };
+        let masteries = vec![
+            ChampionMastery { champion_id: 236, champion: "Lucian".into(), level: 7, points: 80_000 },
+            ChampionMastery { champion_id: 145, champion: "Kai'Sa".into(), level: 7, points: 80_000 },
+        ];
+        let mut signals = HashMap::new();
+        signals.insert(
+            "lucian".into(),
+            CandidateMatchupSignal {
+                head_to_head_wr: Some(55.0),
+                head_to_head_games: 2000,
+                lane_advantage: Some("Lucian".into()),
+            },
+        );
+        signals.insert(
+            "kaisa".into(),
+            CandidateMatchupSignal {
+                head_to_head_wr: Some(50.2),
+                head_to_head_games: 1800,
+                lane_advantage: None,
+            },
+        );
+
+        let lane_res = analyze_draft(&make_input("lane"), &[], &masteries, None, &signals, &[]);
+        let team_res = analyze_draft(&make_input("team"), &[], &masteries, None, &signals, &[]);
+
+        let find_wr = |res: &Value, champ: &str| -> f64 {
+            res["recommendations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["champion"] == champ)
+                .unwrap()["predictedWinRate"]
+                .as_f64()
+                .unwrap()
+        };
+
+        let lucian_lane = find_wr(&lane_res, "Lucian");
+        let lucian_team = find_wr(&team_res, "Lucian");
+        let kaisa_lane = find_wr(&lane_res, "Kai'Sa");
+        let kaisa_team = find_wr(&team_res, "Kai'Sa");
+
+        assert_eq!(lane_res["style"], "lane");
+        assert_eq!(team_res["style"], "team");
+        assert!(lucian_lane > lucian_team, "Lane style should boost Lucian ({lucian_lane} vs {lucian_team})");
+        assert!(kaisa_team > kaisa_lane, "Team style should boost Kai'Sa ({kaisa_team} vs {kaisa_lane})");
     }
 }
